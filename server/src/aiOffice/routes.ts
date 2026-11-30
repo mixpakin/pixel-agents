@@ -15,6 +15,7 @@ import { listDirectories } from '../directories.js';
 import { whiteboardAgents } from '../whiteboard.js';
 import { AiOfficeChat } from './chat.js';
 import { CoderDiscussions } from './discussion.js';
+import { projectMembers, saveProjectMembers } from './projectMembers.js';
 import { BRIEF_FILE, JobTracker, knownProject, readBrief, writeBrief } from './jobs.js';
 import { chatCompletion, cleanApiKey, LLM_SERVICES, serviceById } from './llm.js';
 import { loadOrg, parseLevels, saveOrgLevels, subordinatesOf } from './org.js';
@@ -202,6 +203,54 @@ export function registerAiOfficeRoutes(
     });
   });
 
+  /** Everyone in the office the project chat can address: chat AIs and coders. */
+  const officeCrew = () => {
+    const staffByAgent = new Map(
+      loadStaff().flatMap((m) => {
+        const id = roster.agentIdOf(m.id);
+        return id === undefined ? [] : [[id, m] as const];
+      }),
+    );
+    return whiteboardAgents(store, ptyManager)
+      .filter((a) => staffByAgent.has(a.id) || a.canSend)
+      .map((a) => {
+        const member = staffByAgent.get(a.id);
+        return {
+          agentId: a.id,
+          name: member?.name ?? a.agentName ?? a.name,
+          kind: member ? ('chat' as const) : ('coder' as const),
+          member,
+          canSend: a.canSend,
+        };
+      });
+  };
+
+  app.get<{ Querystring: { project?: string } }>('/api/aioffice/project/members', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const dir = knownProject(request.query.project);
+    if (!dir) {
+      reply.code(404).send({ error: 'okänt projekt' });
+      return;
+    }
+    const crew = officeCrew();
+    const chosen = new Set(projectMembers(dir, crew.map((c) => c.name)).map((n) => n.toLowerCase()));
+    reply.send({
+      crew: crew.map((c) => ({ name: c.name, kind: c.kind, chosen: chosen.has(c.name.toLowerCase()) })),
+    });
+  });
+
+  app.post('/api/aioffice/project/members', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const b = body(request);
+    const dir = knownProject(b.project);
+    if (!dir || !Array.isArray(b.names)) {
+      reply.code(400).send({ error: 'projekt och namn behövs' });
+      return;
+    }
+    saveProjectMembers(dir, b.names.filter((n): n is string => typeof n === 'string'));
+    reply.send({ ok: true });
+  });
+
   app.post('/api/aioffice/project/chat', async (request, reply) => {
     if (!privileged(request, reply)) return;
     const b = body(request);
@@ -212,27 +261,21 @@ export function registerAiOfficeRoutes(
       return;
     }
     const projectName = listDirectories([]).find((d) => d.path === dir)?.name ?? path.basename(dir);
-    // Who works on the project: the names in its organisation, else everyone.
-    const teamNames = new Set(
-      (loadOrg()[dir] ?? []).flat().map((n) => n.toLowerCase()),
-    );
-    const inTeam = (name: string | undefined) => teamNames.size === 0 || (!!name && teamNames.has(name.toLowerCase()));
-    const chatters = chat.participants().filter((m) => inTeam(m.name));
-    const coders = whiteboardAgents(store, ptyManager).filter(
-      (a) => a.canSend && a.agentName && !loadStaff().some((m) => roster.agentIdOf(m.id) === a.id),
-    );
-    // "@Namn ..." — a chat AI answers; a coder gets the message typed into its terminal.
+    const crew = officeCrew();
+    // "@Namn ..." picks who answers; without @, the chat's chosen members do.
     const mentions = [...text.matchAll(/@([\p{L}\p{N}_-]+)/gu)].map((m) => m[1].toLowerCase());
     const named = (name: string) => mentions.some((m) => name.toLowerCase().startsWith(m));
-    const toCoders = coders.filter((a) => named(a.agentName!));
-    const toChatters = chatters.filter((m) => named(m.name));
-    const answerers = mentions.length ? toChatters : chatters;
+    const chosen = new Set(projectMembers(dir, crew.map((c) => c.name)).map((n) => n.toLowerCase()));
+    const targets = mentions.length ? crew.filter((c) => named(c.name)) : crew.filter((c) => chosen.has(c.name.toLowerCase()));
+    const chatIds = new Set(chat.participants().map((m) => m.id));
+    const answerers = targets.flatMap((c) => (c.member && chatIds.has(c.member.id) ? [c.member] : []));
+    const toCoders = targets.filter((c) => c.kind === 'coder');
     const result = chat.projectSay(dir, projectName, text, answerers, readBrief(dir));
     const clean = text.replace(/@([\p{L}\p{N}_-]+)\s*:?/gu, '').trim() || text;
     for (const coder of toCoders) {
       const sent = await jobs.send({
-        taskId: `pc-${Date.now().toString(36)}-${coder.id}`,
-        agentId: coder.id,
+        taskId: `pc-${Date.now().toString(36)}-${coder.agentId}`,
+        agentId: coder.agentId,
         title: clean.slice(0, 200),
         text: clean,
         project: dir,
@@ -241,12 +284,18 @@ export function registerAiOfficeRoutes(
         dir,
         'System',
         sent.sent
-          ? `Skickat till ${coder.agentName}s terminal – rapporten kommer hit när den är klar.${sent.gitNote ? ` (${sent.gitNote})` : ''}`
-          : `${coder.agentName} kunde inte ta emot (ingen terminal).`,
+          ? `Skickat till ${coder.name}s terminal – svaret kommer hit när den är klar.${sent.gitNote ? ` (${sent.gitNote})` : ''}`
+          : `${coder.name} kunde inte ta emot (ingen terminal).`,
       );
     }
-    if (mentions.length && toCoders.length === 0 && toChatters.length === 0) {
-      chat.projectNote(dir, 'System', 'Ingen i projektet heter så. Skriv @ och början av namnet, t.ex. @Claude eller @Nvidia.');
+    if (targets.length === 0) {
+      chat.projectNote(
+        dir,
+        'System',
+        mentions.length
+          ? 'Ingen i kontoret heter så. Skriv @ och början av namnet, t.ex. @Claude eller @Nvidia.'
+          : 'Ingen är vald i den här chatten – kryssa i vilka anställda som ska vara med.',
+      );
     }
     reply.code(result.ok ? 200 : 400).send(result);
   });
@@ -261,12 +310,11 @@ export function registerAiOfficeRoutes(
       reply.code(400).send({ error: 'projekt och fråga behövs' });
       return;
     }
-    const teamNames = new Set((loadOrg()[dir] ?? []).flat().map((n) => n.toLowerCase()));
-    const staffAgents = new Set(loadStaff().map((m) => roster.agentIdOf(m.id)));
-    const coders = whiteboardAgents(store, ptyManager)
-      .filter((a) => a.canSend && !staffAgents.has(a.id))
-      .filter((a) => teamNames.size === 0 || (!!a.agentName && teamNames.has(a.agentName.toLowerCase())))
-      .map((a) => ({ agentId: a.id, name: a.agentName || a.name }));
+    // The coders chosen for the project's chat (all of them when none is chosen).
+    const crew = officeCrew().filter((c) => c.kind === 'coder');
+    const chosen = new Set(projectMembers(dir, crew.map((c) => c.name)).map((n) => n.toLowerCase()));
+    const picked = crew.filter((c) => chosen.has(c.name.toLowerCase()));
+    const coders = (picked.length ? picked : crew).map((c) => ({ agentId: c.agentId, name: c.name }));
     chat.projectNote(dir, 'VD', `Fråga till alla kodare: ${text}`);
     const result = await discussions.start(dir, text, coders, chat.settings.coderRounds);
     if (!result.ok) chat.projectNote(dir, 'System', `Kunde inte starta: ${result.error}`);

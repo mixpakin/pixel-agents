@@ -352,6 +352,41 @@ function registerWhiteboardRoutes(
     reply.send({ ok: true });
   });
 
+  // Delete a project AND its folder with every file in it. Only folders the
+  // office made (under Desktop\AI-Projekt) — never another Directory.
+  //   POST /api/office/project/delete { path } → { ok, reason? }
+  app.post<{ Body: unknown }>('/api/office/project/delete', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const raw = (request.body as { path?: unknown } | null)?.path;
+    const known = typeof raw === 'string' ? listDirectories([]).find((d) => d.path === raw) : undefined;
+    if (!known) {
+      reply.code(400).send({ ok: false, reason: 'okänt projekt' });
+      return;
+    }
+    const desktop = path.join(os.homedir(), 'Desktop');
+    const base = path.resolve(path.join(fs.existsSync(desktop) ? desktop : os.homedir(), 'AI-Projekt'));
+    const dir = path.resolve(known.path);
+    if (path.dirname(dir).toLowerCase() !== base.toLowerCase()) {
+      reply.send({
+        ok: false,
+        reason: 'Bara projekt som kontoret skapat (i Skrivbordet\\AI-Projekt) kan raderas här. Använd "Ta bort projekt" för att bara ta bort det ur listan.',
+      });
+      return;
+    }
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+    } catch (err) {
+      reply.send({
+        ok: false,
+        reason: `Kunde inte radera mappen (${err instanceof Error ? err.message : String(err)}). Stäng program som har filer öppna där och försök igen.`,
+      });
+      return;
+    }
+    removeUserDirectory(known.path);
+    options.store.broadcast({ type: 'directoriesLoaded', directories: listDirectories([]) });
+    reply.send({ ok: true });
+  });
+
   // Hire: start an AI in an office terminal, in one of the Directories.
   //   POST /api/office/hire  { ai: 'claude' | 'freebuff' | 'fcc' | 'copilot', directoryPath } → { agentId }
   app.post<{ Body: unknown }>('/api/office/hire', async (request, reply) => {

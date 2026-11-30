@@ -199,12 +199,13 @@ body.embed .msg { max-width: 92%; }
       <select id="pcProject" aria-label="Projekt"></select>
       <span class="hint" id="pcBusy"></span>
     </div>
-    <div class="hint" id="pcTeam"></div>
+    <div class="hint" id="pcTeam">Med i chatten (svarar när du skriver utan @):</div>
+    <div class="checks" id="pcMembers"></div>
     <div class="log" id="pcLog"></div>
     <form class="row" id="pcForm" autocomplete="off">
-      <input id="pcText" style="flex:1 1 300px" maxlength="4000" placeholder="Skriv till projektet… (@Claude gör X → skickas till terminalen)">
+      <input id="pcText" style="flex:1 1 300px" maxlength="4000" placeholder="Skriv till de valda… (eller @Namn till en)">
       <button class="primary" type="submit">Skicka</button>
-      <button type="button" id="pcAskAll" title="Alla kodare i terminalen svarar, läser varandras svar och svarar igen">Fråga alla kodare</button>
+      <button type="button" id="pcAskAll" title="De valda kodarna (alla kodare om ingen är vald) svarar, läser varandras svar och svarar igen">Fråga alla kodare</button>
     </form>
     <div class="row" id="pcDiscBox" style="display:none">
       <span class="hint" id="pcDisc"></span>
@@ -216,7 +217,7 @@ body.embed .msg { max-width: 92%; }
       <label>Kodar-rundor <input type="number" min="1" max="5" data-setting="coderRounds"></label>
     </div>
     <div class="hint">1 runda = chatt-AI:erna svarar dig en gång; fler rundor = de pratar med varandra. <b>Fråga alla kodare</b>: Claude, Copilot, Freebuff m.fl. skriver var sitt svar i en fil i projektmappen (ai-diskussion), läser sedan varandras svar och svarar igen – så många kodar-rundor du valt. Hela diskussionen samlas i ai-diskussion/DISKUSSION.md.</div>
-    <div class="hint">Här syns allt som händer i projektet: dina meddelanden, chatt-AI:ernas svar och kodarnas rapporter när de blir klara. <b>@Namn</b> riktar sig till en: en chatt-AI svarar här, en kodare (Claude, Copilot, Freebuff) får meddelandet i sin terminal och rapporterar tillbaka hit. Utan @ svarar projektets chatt-AI:er.</div>
+    <div class="hint">Här syns allt som händer i projektet: dina meddelanden, chatt-AI:ernas svar och kodarnas rapporter när de blir klara. Kryssa i vilka anställda som är med – valet sparas för den här chatten. Chatt-AI:er svarar direkt; kodare (Claude, Copilot, Freebuff) får meddelandet i sin terminal och svarar hit när de är klara. <b>@Namn</b> skickar bara till den.</div>
   </div>
 </section>
 
@@ -514,6 +515,7 @@ body.embed .msg { max-width: 92%; }
   let pcLog = [];
   let pcBusy = false;
   let pcDisc = null;
+  let pcCrew = [];
   let pcKey = '';
   async function loadProjectChat() {
     if (!currentProject) { pcLog = []; return; }
@@ -521,6 +523,8 @@ body.embed .msg { max-width: 92%; }
       const res = await fetch(`${api('/api/aioffice/project/chat')}&project=${encodeURIComponent(currentProject)}`);
       const data = await res.json();
       if (res.ok) { pcLog = data.log || []; pcBusy = !!data.busy; pcDisc = data.discussion || null; }
+      const mres = await fetch(`${api('/api/aioffice/project/members')}&project=${encodeURIComponent(currentProject)}`);
+      if (mres.ok) pcCrew = (await mres.json()).crew || [];
     } catch {}
   }
   function renderProjectChat() {
@@ -534,13 +538,16 @@ body.embed .msg { max-width: 92%; }
       );
       sel.value = currentProject;
     }
-    const levels = (hq.org && hq.org[currentProject]) || [];
-    const names = levels.flat();
-    $('pcTeam').textContent = !currentProject
-      ? 'Välj ett projekt.'
-      : names.length
-        ? `I projektet (från organisationen på Tavlan): ${names.join(', ')}`
-        : 'Alla chatt-AI:er svarar här. Dra in AI:er i organisationen på Tavlan för att bestämma vilka som hör till projektet.';
+    const box = $('pcMembers');
+    const mkey = currentProject + JSON.stringify(pcCrew);
+    if (box.dataset.key !== mkey && !editing(box)) {
+      box.dataset.key = mkey;
+      box.replaceChildren(...(currentProject && pcCrew.length
+        ? pcCrew.map((c) => el('label', { title: c.kind === 'coder' ? 'Kodare: får meddelandet i sin terminal och svarar när den är klar' : 'Chatt-AI: svarar direkt' },
+            el('input', { type: 'checkbox', value: c.name, checked: c.chosen, onchange: saveMembers }),
+            `${c.name}${c.kind === 'coder' ? ' (kodare)' : ''}`))
+        : [el('span', { class: 'hint' }, currentProject ? 'Inga anställda i kontoret ännu.' : 'Välj ett projekt.')]));
+    }
     $('pcBusy').textContent = pcBusy ? 'AI:erna svarar…' : '';
     $('pcDiscBox').style.display = pcDisc ? '' : 'none';
     $('pcAskAll').disabled = !!pcDisc;
@@ -562,6 +569,13 @@ body.embed .msg { max-width: 92%; }
       : [el('div', { class: 'msg system' }, currentProject ? 'Inget här än. Skriv vad projektet ska göra, eller @Claude med en uppgift.' : 'Välj ett projekt.')]));
     if (atBottom || renderProjectChat.first !== currentProject) $log.scrollTop = $log.scrollHeight;
     renderProjectChat.first = currentProject;
+  }
+  async function saveMembers() {
+    const names = [...$('pcMembers').querySelectorAll('input:checked')].map((i) => i.value);
+    pcCrew = pcCrew.map((c) => ({ ...c, chosen: names.includes(c.name) }));
+    $('pcMembers').dataset.key = currentProject + JSON.stringify(pcCrew);
+    try { await call('/api/aioffice/project/members', 'POST', { project: currentProject, names }); toast('Sparat för den här chatten'); }
+    catch (err) { toast(err.message, true); }
   }
   $('pcProject').addEventListener('change', async () => {
     currentProject = $('pcProject').value;

@@ -290,6 +290,17 @@ function DirectorySection({
           Chatt
         </button>
       )}
+      {aiOffice && (
+        <button
+          type="button"
+          onClick={() => void deleteProject(directory.name, directory.path)}
+          title={`Radera projektet ${directory.name} och mappen med alla filer`}
+          aria-label={`Radera ${directory.name}`}
+          className="shrink-0 px-6 flex items-center border-2 border-border bg-btn-bg rounded-none cursor-pointer text-text hover:border-danger hover:text-danger"
+        >
+          <PixelIcon name="close" scale={1} />
+        </button>
+      )}
       </div>
       <Unfold open={expanded}>
         {/* A rule along the bottom: where its drawer ends. */}
@@ -478,6 +489,36 @@ function RowTrail({ running, status, at, now, push = false, testId }: RowTrailPr
       className={`shrink-0 ${push ? 'ml-auto ' : ''}text-xs text-text-muted`}
     />
   );
+}
+
+/** AI Office: delete a project and its folder (the server only allows the
+ *  office's own project folders). Asked twice: the files can't come back. */
+async function deleteProject(name: string, folder: string): Promise<void> {
+  if (serverToken === null) return;
+  if (
+    !window.confirm(
+      `Radera projektet "${name}"?\n\nMappen ${folder} och ALLA filer i den raderas från datorn. Det går inte att ångra.`,
+    )
+  ) {
+    return;
+  }
+  const typed = window.prompt(`Skriv projektets namn (${name}) för att radera det för gott:`);
+  if (typed === null) return;
+  if (typed.trim().toLowerCase() !== name.trim().toLowerCase()) {
+    window.alert('Namnet stämde inte – inget raderades.');
+    return;
+  }
+  try {
+    const res = await fetch(`/api/office/project/delete?token=${encodeURIComponent(serverToken)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: folder }),
+    });
+    const data = (await res.json()) as { ok?: boolean; reason?: string };
+    if (!data.ok) window.alert(data.reason ?? 'Kunde inte radera projektet.');
+  } catch {
+    window.alert('Kunde inte radera projektet.');
+  }
 }
 
 /** AI Office: create a project (a folder under Desktop\\AI-Projekt, added as a
