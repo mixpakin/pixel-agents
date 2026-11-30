@@ -501,6 +501,68 @@ export class AiOfficeChat {
     return yes;
   }
 
+  /**
+   * A manager (chat employee) splits a task among the people below it. One
+   * model call; counts as a chat run (the cap and Nollställ apply). Returns
+   * who gets what, by name; the caller turns that into board tasks.
+   */
+  async delegate(
+    manager: ApiStaffMember,
+    task: string,
+    subordinates: string[],
+  ): Promise<{ assignments: Array<{ to: string; task: string }>; error?: string }> {
+    if (subordinates.length === 0) return { assignments: [], error: 'ingen under i organisationen' };
+    const run = this.startRun('chat');
+    if (!run) return { assignments: [], error: 'AI:erna är upptagna – vänta eller tryck Nollställ' };
+    try {
+      const team = this.participants();
+      const reply = await this.speak(
+        manager,
+        [
+          {
+            role: 'system',
+            content:
+              this.systemPrompt(
+                manager,
+                team,
+                `Du är chef i projektet och fördelar arbete till de som sitter under dig: ${subordinates.join(', ')}. ` +
+                  'Dela upp uppgiften i tydliga, konkreta jobb. Svara ENDAST med JSON: ' +
+                  '{"assignments":[{"to":"namn","task":"tydlig instruktion"}]}. Använd bara namnen i listan, högst ett jobb per person.',
+              ),
+          },
+          { role: 'user', content: `Uppgift från VD: ${task}` },
+        ],
+        run,
+        900,
+      );
+      if (!reply) return { assignments: [], error: 'chefen svarade inte' };
+      const start = reply.indexOf('{');
+      const end = reply.lastIndexOf('}');
+      let raw: unknown = null;
+      try {
+        raw = start >= 0 && end > start ? JSON.parse(reply.slice(start, end + 1)) : null;
+      } catch {
+        raw = null;
+      }
+      const list = (raw as { assignments?: unknown } | null)?.assignments;
+      const byName = new Map(subordinates.map((n) => [n.toLowerCase(), n]));
+      const assignments = Array.isArray(list)
+        ? list
+            .map((a) => a as { to?: unknown; task?: unknown })
+            .filter((a) => typeof a.to === 'string' && typeof a.task === 'string')
+            .map((a) => ({ to: byName.get((a.to as string).trim().toLowerCase()), task: (a.task as string).trim().slice(0, 2000) }))
+            .filter((a): a is { to: string; task: string } => !!a.to && !!a.task)
+        : [];
+      for (const a of assignments) this.add(manager.name, `→ ${a.to}: ${a.task}`, 'chat', manager.id);
+      if (assignments.length === 0) {
+        this.add('System', `${manager.name} kunde inte fördela uppgiften.`, 'system');
+      }
+      return { assignments };
+    } finally {
+      this.endRun(run, false);
+    }
+  }
+
   /** Stop everyone: abort the run, forget the conversation, interrupt terminals. */
   reset(): void {
     this.running?.abort.abort();

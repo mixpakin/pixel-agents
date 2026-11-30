@@ -16,6 +16,8 @@ import {
   RECENT_CONVERSATIONS_COUNT,
 } from '../constants.js';
 import { prefersReducedMotion } from '../hooks/usePresence.js';
+import { isBrowserRuntime } from '../runtime.js';
+import { serverToken } from '../transport/serverToken.js';
 import { recentAcross } from './recent.js';
 import { timeAgo } from './timeAgo.js';
 import { type ConversationLimits, useConversations } from './useConversations.js';
@@ -85,15 +87,19 @@ export function ConversationList({
   // flex-1 even while empty: whatever sits below the list stays at the bottom.
   if (list === null || list.directories.length === 0) {
     return (
-      <p className="flex-1 m-0 px-10 py-8 text-sm text-text-muted">
-        {list === null ? 'Loading…' : 'No Directories yet.'}
-      </p>
+      <div className="flex-1 flex flex-col">
+        <NewProjectButton />
+        <p className="m-0 px-10 py-8 text-sm text-text-muted">
+          {list === null ? 'Loading…' : 'Inga projekt ännu.'}
+        </p>
+      </div>
     );
   }
   const recent = recentAcross(list.directories, RECENT_CONVERSATIONS_COUNT);
   const now = list.receivedAt;
   return (
     <div className="flex-1 min-h-0 quiet-scrollbar">
+      <NewProjectButton />
       {onSearch && <SearchField onPress={() => onSearch({})} roomy={roomy} />}
       <section data-testid="recent-conversations" className="pb-6 border-b-2 border-border">
         <SectionHeading
@@ -455,5 +461,36 @@ function RowTrail({ running, status, at, now, push = false, testId }: RowTrailPr
       smaller
       className={`shrink-0 ${push ? 'ml-auto ' : ''}text-xs text-text-muted`}
     />
+  );
+}
+
+/** AI Office: create a project (a folder under Desktop\\AI-Projekt, added as a
+ *  Directory). The list refreshes itself on the directoriesLoaded it causes. */
+function NewProjectButton() {
+  if (!isBrowserRuntime || serverToken === null) return null;
+  const token = serverToken;
+  const create = async () => {
+    const name = window.prompt('Namn på det nya projektet:');
+    if (name === null || !name.trim()) return;
+    try {
+      const res = await fetch(`/api/office/project?token=${encodeURIComponent(token)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name.trim() }),
+      });
+      const data = (await res.json()) as { ok?: boolean; reason?: string };
+      if (!data.ok) window.alert(data.reason ?? 'Kunde inte skapa projektet.');
+    } catch {
+      window.alert('Kunde inte skapa projektet.');
+    }
+  };
+  return (
+    <button
+      type="button"
+      onClick={() => void create()}
+      className="mx-8 mt-8 mb-4 px-10 py-4 text-left border-2 border-accent bg-accent text-white rounded-none cursor-pointer hover:bg-accent-bright"
+    >
+      + Nytt projekt
+    </button>
   );
 }

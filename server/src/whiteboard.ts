@@ -30,10 +30,16 @@ export interface WhiteboardTask {
   createdAt: number;
   /** When the task was last typed into its agent's terminal. */
   sentAt?: number;
+  /** The project (its folder path) the task belongs to. */
+  project?: string;
+  /** Who handed it out, when a manager delegated it. */
+  from?: string;
 }
 
 export interface WhiteboardAgent {
   id: number;
+  /** The name the VD gave it (shown above its head), if any. */
+  agentName?: string;
   /** "GPT" for Codex, "Claude" otherwise, plus the folder it works in. */
   name: string;
   providerId: string;
@@ -71,7 +77,7 @@ export function parseWhiteboardTasks(raw: unknown): WhiteboardTask[] | null {
   const seen = new Set<string>();
   for (const item of raw) {
     if (!isRecord(item)) return null;
-    const { id, title, note, column, agentId, createdAt, sentAt } = item;
+    const { id, title, note, column, agentId, createdAt, sentAt, project, from } = item;
     if (typeof id !== 'string' || id.length === 0 || id.length > 64 || seen.has(id)) return null;
     if (typeof title !== 'string' || title.length > MAX_TITLE_CHARS) return null;
     if (note !== undefined && (typeof note !== 'string' || note.length > MAX_NOTE_CHARS)) {
@@ -83,6 +89,8 @@ export function parseWhiteboardTasks(raw: unknown): WhiteboardTask[] | null {
     if (sentAt !== undefined && (typeof sentAt !== 'number' || !Number.isFinite(sentAt))) {
       return null;
     }
+    if (project !== undefined && (typeof project !== 'string' || project.length > 1000)) return null;
+    if (from !== undefined && (typeof from !== 'string' || from.length > 60)) return null;
     seen.add(id);
     tasks.push({
       id,
@@ -92,6 +100,8 @@ export function parseWhiteboardTasks(raw: unknown): WhiteboardTask[] | null {
       ...(typeof agentId === 'number' ? { agentId } : {}),
       createdAt,
       ...(typeof sentAt === 'number' ? { sentAt } : {}),
+      ...(typeof project === 'string' && project ? { project } : {}),
+      ...(typeof from === 'string' && from ? { from } : {}),
     });
   }
   return tasks;
@@ -128,6 +138,7 @@ export function whiteboardAgents(
         : `${who} #${id}`;
     agents.push({
       id,
+      ...(agent.agentName ? { agentName: agent.agentName } : {}),
       name,
       providerId,
       ...(agent.directoryName ? { directoryName: agent.directoryName } : {}),

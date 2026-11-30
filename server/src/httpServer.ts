@@ -1,3 +1,7 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
 import fastifyCors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
@@ -292,6 +296,35 @@ function registerWhiteboardRoutes(
     // the user's list is what changed here.
     options.store.broadcast({ type: 'directoriesLoaded', directories: listDirectories([]) });
     reply.send({ ok: true });
+  });
+
+  // Create a project: a folder under Desktop\AI-Projekt (made if missing),
+  // added as a Directory. POST /api/office/project { name } → { ok, path }
+  app.post<{ Body: unknown }>('/api/office/project', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const raw = (request.body as { name?: unknown } | null)?.name;
+    const name = typeof raw === 'string' ? raw.trim().slice(0, 60) : '';
+    const folder = name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '').replace(/[. ]+$/, '').trim();
+    if (!folder) {
+      reply.code(400).send({ ok: false, reason: 'projektet behöver ett namn' });
+      return;
+    }
+    const desktop = path.join(os.homedir(), 'Desktop');
+    const base = path.join(fs.existsSync(desktop) ? desktop : os.homedir(), 'AI-Projekt');
+    const dir = path.join(base, folder);
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+    } catch (err) {
+      reply.send({ ok: false, reason: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+    const result = saveUserDirectory({ path: dir, name });
+    if (!result.ok) {
+      reply.send({ ok: false, reason: result.reason });
+      return;
+    }
+    options.store.broadcast({ type: 'directoriesLoaded', directories: listDirectories([]) });
+    reply.send({ ok: true, path: dir });
   });
 
   // Hire: start an AI in an office terminal, in one of the Directories.

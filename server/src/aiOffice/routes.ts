@@ -9,9 +9,11 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AgentRuntime } from '../agentRuntime.js';
 import type { AgentStateStore } from '../agentStateStore.js';
 import type { TerminalSessions } from '../terminal/terminalSessions.js';
+import { listDirectories } from '../directories.js';
 import { whiteboardAgents } from '../whiteboard.js';
 import { AiOfficeChat } from './chat.js';
 import { chatCompletion, LLM_SERVICES, serviceById } from './llm.js';
+import { loadOrg, parseLevels, saveOrgLevels, subordinatesOf } from './org.js';
 import { cleanName, cleanRole, loadStaff, StaffRoster, targetFor } from './staff.js';
 
 type Guard = (request: FastifyRequest, reply: FastifyReply) => boolean;
@@ -57,6 +59,48 @@ export function registerAiOfficeRoutes(
       log: chat.log.slice(-LOG_SENT),
       busy: chat.busy,
       meeting: chat.meeting,
+      projects: listDirectories([]).map((d) => ({ name: d.name, path: d.path })),
+      org: loadOrg(),
+    });
+  });
+
+  // A project's org chart: levels of names, top first.
+  app.post('/api/aioffice/org', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const b = body(request);
+    const levels = parseLevels(b.levels);
+    if (typeof b.project !== 'string' || !b.project || !levels) {
+      reply.code(400).send({ ok: false });
+      return;
+    }
+    saveOrgLevels(b.project, levels);
+    reply.send({ ok: true });
+  });
+
+  // A manager (chat employee) hands a task down its project's chart.
+  app.post('/api/aioffice/delegate', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const b = body(request);
+    const project = typeof b.project === 'string' ? b.project : '';
+    const managerAgentId = b.managerAgentId;
+    const task = typeof b.task === 'string' ? b.task.trim().slice(0, 4000) : '';
+    const staffId = typeof managerAgentId === 'number' ? roster.staffIdOfAgent(managerAgentId) : undefined;
+    const manager = staffId ? loadStaff().find((m) => m.id === staffId) : undefined;
+    if (!project || !task || !manager) {
+      reply.code(400).send({ error: 'chefen måste vara en chatt-AI i ett projekt' });
+      return;
+    }
+    const below = subordinatesOf(loadOrg(), project, manager.name);
+    const result = await chat.delegate(manager, task, below);
+    // Names → the office agents to give the work to.
+    const agents = whiteboardAgents(store, ptyManager);
+    const nameOf = (id: number) => store.get(id)?.agentName?.toLowerCase();
+    reply.send({
+      error: result.error,
+      assignments: result.assignments.map((a) => {
+        const agent = agents.find((x) => nameOf(x.id) === a.to.toLowerCase());
+        return { ...a, agentId: agent?.id ?? null, canSend: agent?.canSend ?? false };
+      }),
     });
   });
 

@@ -6,10 +6,6 @@
 <title>AI Office HQ</title>
 <link rel="icon" href="/favicon.ico">
 <style>
-@font-face {
-  font-family: 'FS Pixel Sans';
-  src: url('/fonts/FSPixelSansUnicode-Regular.ttf') format('truetype');
-}
 :root {
   --bg: #1e1e2e;
   --bg-dark: #14141f;
@@ -28,9 +24,10 @@
 * { box-sizing: border-box; }
 body {
   margin: 0; background: var(--bg-dark); color: var(--text);
-  font-family: 'FS Pixel Sans', system-ui, sans-serif; font-size: 15px; min-height: 100vh;
+  font-family: 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif; font-size: 16px;
+  line-height: 1.45; min-height: 100vh;
 }
-button, input, select, textarea { font-family: inherit; font-size: 14px; }
+button, input, select, textarea { font-family: inherit; font-size: 15px; }
 button {
   background: var(--card); color: var(--text); border: 2px solid var(--border); border-radius: 0;
   padding: 6px 10px; cursor: pointer; box-shadow: var(--shadow);
@@ -52,13 +49,13 @@ header {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
   padding: 12px 18px; background: var(--bg); border-bottom: 2px solid var(--border);
 }
-header h1 { margin: 0; font-size: 22px; font-weight: normal; }
-header .sub { color: var(--muted); font-size: 13px; }
+header h1 { margin: 0; font-size: 22px; font-weight: 600; }
+header .sub { color: var(--muted); font-size: 14px; }
 .head-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 a.back { text-decoration: none; }
 a.back:hover { text-decoration: underline; }
 nav.tabs { display: flex; gap: 0; padding: 0 18px; background: var(--bg); border-bottom: 2px solid var(--border); flex-wrap: wrap; }
-nav.tabs button { box-shadow: none; border: 0; border-bottom: 3px solid transparent; background: none; padding: 12px 16px; color: var(--muted); }
+nav.tabs button { box-shadow: none; border: 0; border-bottom: 3px solid transparent; background: none; padding: 12px 16px; color: var(--muted); font-size: 16px; font-weight: 600; }
 nav.tabs button.on { color: var(--text); border-bottom-color: var(--accent-bright); }
 .page { display: none; }
 .page.on { display: block; }
@@ -67,54 +64,64 @@ nav.tabs button.on { color: var(--text); border-bottom-color: var(--accent-brigh
   background: var(--bg); border-bottom: 2px solid var(--border);
 }
 .bar input.grow { flex: 1 1 280px; min-width: 0; }
-.hint { color: var(--muted); font-size: 13px; }
+.hint { color: var(--muted); font-size: 14px; }
 .board {
-  display: grid; grid-template-columns: repeat(5, minmax(220px, 1fr)); gap: 12px;
-  padding: 16px 18px 40px; overflow-x: auto;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px;
+  padding: 16px 18px 20px;
 }
+.col { min-height: 160px !important; }
+.org { padding: 0 18px 40px; display: flex; flex-direction: column; gap: 10px; }
+.org h3 { margin: 6px 0 0; font-size: 17px; }
+.level { background: var(--panel); border: 2px dashed var(--border); padding: 10px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-height: 54px; }
+.level.drop { border-color: var(--accent-bright); }
+.level .lvl { color: var(--muted); font-size: 13px; width: 100%; }
+.chip { background: var(--card); border: 2px solid var(--border); padding: 5px 10px; cursor: grab; display: flex; gap: 6px; align-items: center; }
+.chip.boss { border-color: var(--amber); }
+.projbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px 18px 0; }
+.from { font-size: 12px; color: var(--amber); }
 .col { background: var(--panel); border: 2px solid var(--border); box-shadow: var(--shadow); display: flex; flex-direction: column; min-height: 320px; }
 .col.drop { border-color: var(--accent-bright); }
-.col h2 { margin: 0; padding: 10px 12px; font-size: 15px; font-weight: normal; background: var(--bg); border-bottom: 2px solid var(--border); display: flex; justify-content: space-between; }
+.col h2 { margin: 0; padding: 10px 12px; font-size: 16px; font-weight: 600; background: var(--bg); border-bottom: 2px solid var(--border); display: flex; justify-content: space-between; }
 .col h2 .count { color: var(--muted); }
 .cards { display: flex; flex-direction: column; gap: 10px; padding: 10px; flex: 1; }
 .empty { color: var(--muted); font-size: 13px; padding: 6px 2px; }
 .card { background: var(--card); border: 2px solid var(--border); padding: 10px; display: flex; flex-direction: column; gap: 8px; cursor: grab; }
 .card.dragging { opacity: .4; }
 .card .title { line-height: 1.35; word-break: break-word; }
-.card .note { color: var(--muted); font-size: 13px; line-height: 1.35; white-space: pre-wrap; word-break: break-word; }
+.card .note { color: var(--muted); font-size: 14px; line-height: 1.35; white-space: pre-wrap; word-break: break-word; }
 .card select { width: 100%; }
 .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .card .row button { padding: 4px 8px; font-size: 13px; }
-.status { font-size: 12px; display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.status { font-size: 13px; display: flex; align-items: center; gap: 6px; color: var(--muted); }
 .dot { width: 8px; height: 8px; display: inline-block; background: var(--muted); flex: none; }
 .dot.working { background: var(--green); }
 .dot.waiting { background: var(--amber); }
 .dot.away { background: var(--red); }
 .wrap { max-width: 1100px; margin: 0 auto; padding: 16px 18px 40px; display: flex; flex-direction: column; gap: 16px; }
 .box { background: var(--panel); border: 2px solid var(--border); box-shadow: var(--shadow); padding: 14px; display: flex; flex-direction: column; gap: 10px; }
-.box h3 { margin: 0; font-size: 16px; font-weight: normal; }
+.box h3 { margin: 0; font-size: 17px; font-weight: 600; }
 .log { display: flex; flex-direction: column; gap: 10px; padding: 14px; background: var(--panel); border: 2px solid var(--border); height: 52vh; overflow-y: auto; }
 .msg { max-width: 80%; padding: 8px 10px; background: var(--card); border: 2px solid var(--border); line-height: 1.4; white-space: pre-wrap; word-break: break-word; }
-.msg .who { font-size: 12px; color: var(--accent-bright); margin-bottom: 3px; }
+.msg .who { font-size: 13px; font-weight: 600; color: var(--accent-bright); margin-bottom: 3px; }
 .msg.vd { align-self: flex-end; background: #3a2f6b; border-color: var(--accent); }
 .msg.vd .who { color: #cfc4ff; }
-.msg.system { align-self: center; background: none; border: 0; color: var(--muted); font-size: 13px; text-align: center; max-width: 95%; }
-.settings { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; font-size: 13px; color: var(--muted); }
+.msg.system { align-self: center; background: none; border: 0; color: var(--muted); font-size: 14px; text-align: center; max-width: 95%; }
+.settings { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; font-size: 14px; color: var(--muted); }
 .settings label { display: flex; gap: 6px; align-items: center; }
 .grid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
-.field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+.field { display: flex; flex-direction: column; gap: 4px; font-size: 14px; color: var(--muted); }
 .field input, .field select { color: var(--text); font-size: 14px; }
 .staff { display: flex; flex-direction: column; gap: 10px; }
 .person { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px; background: var(--card); border: 2px solid var(--border); }
 .person .name { min-width: 160px; }
 .person input.nm { width: 170px; }
-.person .meta { color: var(--muted); font-size: 12px; flex: 1 1 200px; }
+.person .meta { color: var(--muted); font-size: 13px; flex: 1 1 200px; }
 .idea { display: flex; gap: 10px; align-items: flex-start; padding: 10px; background: var(--card); border: 2px solid var(--border); }
 .idea input { margin-top: 3px; }
 .idea .d { color: var(--muted); font-size: 13px; margin-top: 3px; }
 .checks { display: flex; flex-wrap: wrap; gap: 12px; font-size: 13px; }
 .checks label { display: flex; gap: 6px; align-items: center; }
-.busy { color: var(--green); font-size: 13px; }
+.busy { color: var(--green); font-size: 14px; }
 .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--bg); border: 2px solid var(--accent); padding: 10px 14px; box-shadow: var(--shadow); display: none; max-width: 90vw; z-index: 10; }
 .toast.show { display: block; }
 .error { color: var(--red); }
@@ -187,12 +194,18 @@ body.embed .msg { max-width: 92%; }
 </section>
 
 <section class="page" id="page-board">
+  <div class="projbar">
+    <span class="hint">Projekt:</span>
+    <select id="projSelect" aria-label="Projekt"></select>
+    <button type="button" id="newProjBtn">+ Nytt projekt</button>
+  </div>
   <form class="bar" id="addForm" autocomplete="off">
     <input class="grow" id="newTitle" maxlength="500" placeholder="Ny uppgift, t.ex. &quot;Gör bokningsformuläret mobilvänligt&quot;" aria-label="Ny uppgift">
     <select id="newAgent" aria-label="Ge till"></select>
     <button class="primary" type="submit">Lägg till</button>
   </form>
   <main class="board" id="board"></main>
+  <section class="org" id="org"></section>
 </section>
 
 <section class="page" id="page-staff">
@@ -322,7 +335,9 @@ body.embed .msg { max-width: 92%; }
   let agents = [];
   let directories = [];
   let canHire = false;
-  let hq = { staff: [], services: [], settings: {}, log: [], busy: null, meeting: null };
+  let hq = { staff: [], services: [], settings: {}, log: [], busy: null, meeting: null, projects: [], org: {} };
+  let currentProject = '';
+  try { currentProject = localStorage.getItem('aioffice-project') || ''; } catch {}
   const workedSinceSend = new Set();
 
   // ── Settings ─────────────────────────────────────────────
@@ -524,6 +539,7 @@ body.embed .msg { max-width: 92%; }
       ondragstart: (e) => { e.dataTransfer.setData('text/plain', task.id); node.classList.add('dragging'); },
       ondragend: () => node.classList.remove('dragging'),
     },
+      task.from ? el('div', { class: 'from' }, `Från ${task.from}`) : null,
       el('div', { class: 'title' }, task.title),
       task.note ? el('div', { class: 'note' }, task.note) : null,
       select,
@@ -533,6 +549,9 @@ body.embed .msg { max-width: 92%; }
         el('button', { type: 'button', title: 'Flytta höger', disabled: colIndex === COLUMNS.length - 1, onclick: () => move(task, 1) }, '▶'),
         agent && agent.canSend
           ? el('button', { type: 'button', class: 'primary', title: `Skriv uppgiften i ${agent.name}s terminal`, onclick: () => sendTask(task) }, task.sentAt ? 'Skicka igen' : 'Skicka')
+          : null,
+        canDelegate(task, agent)
+          ? el('button', { type: 'button', class: 'primary', title: 'Chefen delar upp uppgiften och skickar jobb till de som sitter under', onclick: () => delegateTask(task, agent) }, `Låt ${agent.agentName} fördela`)
           : null,
         el('button', {
           type: 'button', title: 'Redigera',
@@ -559,8 +578,9 @@ body.embed .msg { max-width: 92%; }
     );
     return node;
   }
+  function inProject(t) { return !currentProject || t.project === currentProject; }
   function column(col) {
-    const mine = tasks.filter((t) => t.column === col.id);
+    const mine = tasks.filter((t) => t.column === col.id && inProject(t));
     const node = el('section', {
       class: 'col',
       ondragover: (e) => { e.preventDefault(); node.classList.add('drop'); },
@@ -598,11 +618,149 @@ body.embed .msg { max-width: 92%; }
     if (!title) return;
     const task = { id: newId(), title: title.slice(0, 500), column: 'todo', createdAt: Date.now() };
     if ($newAgent.value !== '') task.agentId = Number($newAgent.value);
+    if (currentProject) task.project = currentProject;
     tasks.push(task);
     $('newTitle').value = '';
     saveTasks();
     renderBoard(true);
   });
+
+  // ── Projects ─────────────────────────────────────────────
+  const $proj = $('projSelect');
+  let projKey = '';
+  function renderProjects() {
+    const key = JSON.stringify(hq.projects) + currentProject;
+    if (key === projKey || document.activeElement === $proj) return;
+    projKey = key;
+    $proj.replaceChildren(
+      el('option', { value: '' }, 'Alla projekt'),
+      ...hq.projects.map((p) => el('option', { value: p.path }, p.name)),
+    );
+    if (currentProject && !hq.projects.some((p) => p.path === currentProject)) currentProject = '';
+    $proj.value = currentProject;
+  }
+  $proj.addEventListener('change', () => {
+    currentProject = $proj.value;
+    try { localStorage.setItem('aioffice-project', currentProject); } catch {}
+    boardKey = ''; orgKey = '';
+    renderAll(true);
+  });
+  $('newProjBtn').addEventListener('click', async () => {
+    const name = prompt('Namn på det nya projektet (en mapp skapas under Skrivbordet\\AI-Projekt):');
+    if (!name || !name.trim()) return;
+    try {
+      const r = await call('/api/office/project', 'POST', { name: name.trim() });
+      if (!r.ok) throw new Error(r.reason || 'Kunde inte skapa projektet');
+      currentProject = r.path;
+      try { localStorage.setItem('aioffice-project', currentProject); } catch {}
+      toast(`Projektet "${name.trim()}" är skapat`);
+      projKey = ''; boardKey = ''; orgKey = '';
+      await poll();
+    } catch (err) { toast(err.message, true); }
+  });
+
+  // ── Organisation (who sits above whom, per project) ──────
+  const ORG_LEVELS = 4;
+  let orgKey = '';
+  function levelsOf(project) {
+    const saved = (hq.org && hq.org[project]) || [];
+    const levels = saved.map((l) => [...l]);
+    while (levels.length < ORG_LEVELS) levels.push([]);
+    return levels;
+  }
+  function subordinates(project, name) {
+    const levels = levelsOf(project);
+    const at = levels.findIndex((l) => l.some((n) => n.toLowerCase() === name.toLowerCase()));
+    return at < 0 ? [] : levels.slice(at + 1).flat();
+  }
+  function isChatAi(agentId) { return hq.staff.some((m) => m.agentId === agentId); }
+  function canDelegate(task, agent) {
+    return !!(task.project && agent && agent.agentName && isChatAi(agent.id) && subordinates(task.project, agent.agentName).length);
+  }
+  async function delegateTask(task, agent) {
+    toast(`${agent.agentName} fördelar uppgiften…`);
+    try {
+      const r = await call('/api/aioffice/delegate', 'POST', {
+        project: task.project, managerAgentId: agent.id,
+        task: task.note ? `${task.title} — ${task.note}` : task.title,
+      });
+      if (r.error && !(r.assignments || []).length) throw new Error(r.error);
+      const created = [];
+      for (const a of r.assignments || []) {
+        const sub = { id: newId(), title: a.task.slice(0, 500), column: 'todo', createdAt: Date.now(), project: task.project, from: agent.agentName };
+        if (a.agentId !== null && a.agentId !== undefined) sub.agentId = a.agentId;
+        tasks.push(sub);
+        created.push([sub, a]);
+      }
+      task.column = 'doing';
+      await saveTasks();
+      renderBoard(true);
+      for (const [sub, a] of created) if (a.canSend) await sendTask(sub);
+      toast(`${agent.agentName} gav ${created.length} jobb till sitt team`);
+    } catch (err) { toast(err.message, true); }
+  }
+  async function saveLevels(levels) {
+    const trimmed = levels.map((l) => l.filter(Boolean));
+    while (trimmed.length && trimmed[trimmed.length - 1].length === 0) trimmed.pop();
+    hq.org = { ...hq.org, [currentProject]: trimmed };
+    orgKey = '';
+    renderOrg();
+    try { await call('/api/aioffice/org', 'POST', { project: currentProject, levels: trimmed }); }
+    catch (err) { toast(err.message, true); }
+  }
+  function dropTarget(node, onName) {
+    node.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('application/x-staff')) { e.preventDefault(); node.classList.add('drop'); } });
+    node.addEventListener('dragleave', () => node.classList.remove('drop'));
+    node.addEventListener('drop', (e) => {
+      const name = e.dataTransfer.getData('application/x-staff');
+      node.classList.remove('drop');
+      if (name) { e.preventDefault(); onName(name); }
+    });
+  }
+  function chip(name, boss) {
+    return el('div', {
+      class: 'chip' + (boss ? ' boss' : ''), draggable: 'true',
+      ondragstart: (e) => e.dataTransfer.setData('application/x-staff', name),
+    }, name);
+  }
+  function renderOrg() {
+    const $org = $('org');
+    if (!currentProject) {
+      $org.replaceChildren(el('div', { class: 'hint' }, 'Välj eller skapa ett projekt ovan för att bygga dess organisation.'));
+      return;
+    }
+    const names = agents.filter((a) => a.agentName).map((a) => a.agentName);
+    const key = JSON.stringify([currentProject, hq.org[currentProject], names]);
+    if (key === orgKey) return;
+    orgKey = key;
+    const levels = levelsOf(currentProject);
+    const placed = new Set(levels.flat().map((n) => n.toLowerCase()));
+    const unnamed = agents.filter((a) => !a.agentName);
+    const pool = el('div', { class: 'level' },
+      el('div', { class: 'lvl' }, 'Ej placerade – dra upp till en nivå'),
+      ...names.filter((n) => !placed.has(n.toLowerCase())).map((n) => chip(n, false)),
+      ...unnamed.map((a) => el('span', { class: 'hint' }, `${a.name} (döp först med pennan för att placera)`)),
+    );
+    dropTarget(pool, (name) => saveLevels(levels.map((l) => l.filter((n) => n !== name))));
+    const rows = levels.map((level, i) => {
+      const node = el('div', { class: 'level' },
+        el('div', { class: 'lvl' }, i === 0 ? 'Nivå 1 – högst upp (chef)' : `Nivå ${i + 1}`),
+        ...level.map((n) => chip(n, i === 0)),
+      );
+      dropTarget(node, (name) => {
+        const next = levels.map((l) => l.filter((n) => n !== name));
+        next[i].push(name);
+        saveLevels(next);
+      });
+      return node;
+    });
+    $org.replaceChildren(
+      el('h3', null, 'Organisation'),
+      el('div', { class: 'hint' }, 'Dra anställda till nivåer. Den som sitter högre upp kan dela ut jobb till alla under sig: ge chefen (en chatt-AI) en uppgift på tavlan och tryck "Låt … fördela".'),
+      ...rows,
+      pool,
+    );
+  }
 
   // ── Personal ─────────────────────────────────────────────
   let peopleKey = '';
@@ -761,7 +919,7 @@ body.embed .msg { max-width: 92%; }
     renderSettings();
     if (tab === 'chat') renderLog($('chatLog'), ['chat', 'system'], chatRef);
     if (tab === 'meet') { renderMeeting(); renderLog($('meetLog'), ['meeting'], meetRef); }
-    if (tab === 'board') renderBoard(force);
+    if (tab === 'board') { renderProjects(); renderBoard(force); renderOrg(); }
     if (tab === 'staff') { renderPeople(); renderServices(); renderHire(); }
     const working = agents.filter((a) => a.status === 'working').length;
     const waiting = agents.filter((a) => a.status === 'waiting').length;
