@@ -542,7 +542,12 @@ export class AiOfficeChat {
    * One question to one employee outside the chats (a code review): the
    * character thinks and speaks as usual; Nollställ stops it.
    */
-  async ask(staffId: string, system: string, user: string): Promise<{ text?: string; error?: string }> {
+  async ask(
+    staffId: string,
+    system: string,
+    user: string,
+    opts: { timeoutMs?: number } = {},
+  ): Promise<{ text?: string; error?: string }> {
     const member = this.participants().find((m) => m.id === staffId);
     if (!member) return { error: 'den här AI:n kan inte svara (saknar nyckel eller sitter inte i kontoret)' };
     const key = `ask:${staffId}`;
@@ -559,7 +564,7 @@ export class AiOfficeChat {
           { role: 'system', content: this.systemPrompt(member, [member], system) },
           { role: 'user', content: user },
         ],
-        { signal: abort.signal, maxTokens: 2500 },
+        { signal: abort.signal, maxTokens: 2500, timeoutMs: opts.timeoutMs },
       );
       this.showSaying(member, text);
       return { text };

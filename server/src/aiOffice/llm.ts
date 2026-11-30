@@ -155,7 +155,7 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
 export async function chatCompletion(
   target: LlmTarget,
   messages: ChatMessage[],
-  options: { maxTokens?: number; signal?: AbortSignal } = {},
+  options: { maxTokens?: number; signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<string> {
   for (let attempt = 0; ; attempt++) {
     try {
@@ -166,7 +166,7 @@ export async function chatCompletion(
       const status = (err as { status?: number }).status;
       const delay = RETRY_DELAYS_MS[attempt];
       if ((err as Error)?.name === 'TimeoutError') {
-        throw new Error(`svarade inte inom ${LLM_TIMEOUT_MS / 1000} sekunder – tjänsten är överbelastad eller modellen för långsam; prova en snabbare modell (Byt modell)`);
+        throw new Error(`svarade inte inom ${(options.timeoutMs ?? LLM_TIMEOUT_MS) / 1000} sekunder – tjänsten är överbelastad eller modellen för långsam; prova en snabbare modell (Byt modell)`);
       }
       if (status === undefined || !RETRY_STATUSES.has(status) || delay === undefined) {
         if (status === 429 && target.usagePeriod) {
@@ -183,7 +183,7 @@ export async function chatCompletion(
 async function chatCompletionOnce(
   target: LlmTarget,
   messages: ChatMessage[],
-  options: { maxTokens?: number; signal?: AbortSignal },
+  options: { maxTokens?: number; signal?: AbortSignal; timeoutMs?: number },
 ): Promise<string> {
   if (!isGoogle(target.baseUrl)) return request(target, messages, options, {});
   try {
@@ -197,13 +197,13 @@ async function chatCompletionOnce(
 async function request(
   target: LlmTarget,
   messages: ChatMessage[],
-  options: { maxTokens?: number; signal?: AbortSignal },
+  options: { maxTokens?: number; signal?: AbortSignal; timeoutMs?: number },
   extra: Record<string, unknown>,
 ): Promise<string> {
   const apiKey = cleanApiKey(target.apiKey);
   const problem = apiKeyProblem(target.baseUrl, apiKey);
   if (problem) throw new Error(problem);
-  const timeout = AbortSignal.timeout(LLM_TIMEOUT_MS);
+  const timeout = AbortSignal.timeout(options.timeoutMs ?? LLM_TIMEOUT_MS);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   const url = `${target.baseUrl.replace(/\/+$/, '')}/chat/completions`;
   const res = await fetch(url, {

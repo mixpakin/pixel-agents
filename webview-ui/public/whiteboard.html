@@ -906,6 +906,9 @@ body.embed #bMap.hidden-map { display: none; }
     $('pcAutoResume').style.display = (a.status === 'paused' || a.status === 'stopped') && a.parts.some((p) => p.status === 'todo') ? '' : 'none';
     $('pcAutoPreview').style.display = ['building', 'paused', 'done'].includes(a.status) ? '' : 'none';
     $('pcAutoAdding').style.display = a.adding ? '' : 'none';
+    // One idea at a time: the buttons wait while the chef turns one into parts.
+    $('pcIdea').disabled = !!a.adding;
+    $('pcImprove').disabled = !!a.adding;
     if (a.adding) $('pcAutoAdding').textContent = `💡 Lägger in: ${a.adding.slice(0, 160)}…`;
     const log = a.log || [];
     const $log = $('pcAutoLog');

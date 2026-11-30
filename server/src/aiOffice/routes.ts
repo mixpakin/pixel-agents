@@ -191,7 +191,7 @@ export function registerAiOfficeRoutes(
   const autopilot = new Autopilot({
     jobs,
     note: (project, from, text) => chat.projectNote(project, from, text),
-    ask: (staffId, system, user) => chat.ask(staffId, system, user),
+    ask: (staffId, system, user, opts) => chat.ask(staffId, system, user, opts),
     review: (job, staffId) => reviewJob(job, staffId),
     place: (project, coder) => placeCoder(project, coder),
     history: (project) =>

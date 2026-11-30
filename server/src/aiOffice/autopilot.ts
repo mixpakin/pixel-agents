@@ -68,7 +68,7 @@ export interface AutopilotDeps {
   jobs: JobTracker;
   note: (project: string, from: string, text: string) => void;
   /** One question to a chat AI. */
-  ask: (staffId: string, system: string, user: string) => Promise<{ text?: string; error?: string }>;
+  ask: (staffId: string, system: string, user: string, opts?: { timeoutMs?: number }) => Promise<{ text?: string; error?: string }>;
   /** The project's chat AIs (planner first) and coders, as chosen for its chat. */
   team: (project: string) => { chatAis: Array<{ id: string; name: string }>; coders: Crew[] };
   /** A chat AI reviews a finished job: its text ends "Bedömning: …". */
@@ -83,12 +83,14 @@ export interface AutopilotDeps {
 
 const FILE = 'ai-office-autopilot.json';
 const MAX_PARTS = 6;
+/** Planning is a long answer: more time than a chat line. */
+const PLAN_TIMEOUT_MS = 180_000;
 export const AUTOPILOT_MAX_FIXES = 2;
 
 /** The project's own code, short, so a planner adding to it knows what is there. */
 function readCode(project: string): string {
   const out: string[] = [];
-  let left = 14_000;
+  let left = 7_000;
   const walk = (dir: string, depth: number) => {
     if (depth > 2 || left <= 0) return;
     let entries: fs.Dirent[] = [];
@@ -104,7 +106,7 @@ function readCode(project: string): string {
       if (e.isDirectory()) walk(full, depth + 1);
       else if (/\.(html|js|css|json|ts)$/i.test(e.name)) {
         try {
-          const text = fs.readFileSync(full, 'utf-8').slice(0, Math.min(6000, left));
+          const text = fs.readFileSync(full, 'utf-8').slice(0, Math.min(4000, left));
           left -= text.length;
           out.push(`--- ${path.relative(project, full)} ---\n${text}`);
         } catch {
@@ -230,8 +232,9 @@ export class Autopilot {
       /* an empty or missing folder */
     }
     const brief = readBrief(project);
-    const answer = await this.deps.ask(
-      planner.id,
+    const asked = await this.askPlanner(
+      project,
+      chatAis,
       'Du är projektledare för AI-kodare som bygger åt VD. Dela upp målet i 2–6 delar som byggs i ordning; ' +
         'varje del ska gå att bygga och testa för sig och säga vilka filer den skapar eller ändrar (relativa sökvägar i projektmappen). ' +
         'Första delen lägger grunden (t.ex. index.html + spelloop) så att resten kan bygga vidare. Håll det enkelt och körbart i webbläsaren om inget annat sägs. ' +
@@ -252,11 +255,11 @@ export class Autopilot {
         .join('\n\n'),
     );
     if (this.states[project] !== state || state.status !== 'planning') return { ok: true };
-    const plan = answer.text ? parsePlan(answer.text) : { brief: '', parts: [] };
+    const plan = asked.plan;
     if (plan.parts.length === 0) {
       state.status = 'stopped';
       this.save();
-      this.note(project, 'System', `Autopiloten fick ingen plan: ${answer.error ?? 'svaret gick inte att läsa'}. Försök igen.`);
+      this.note(project, 'System', `Autopiloten fick ingen plan: ${asked.error ?? 'svaret gick inte att läsa'}. Försök igen.`);
       return { ok: false, error: 'ingen plan' };
     }
     state.brief = plan.brief;
@@ -271,7 +274,7 @@ export class Autopilot {
     this.save();
     this.note(
       project,
-      planner.name,
+      asked.by?.name ?? planner.name,
       [
         `Plan för "${state.goal}":`,
         ...state.parts.map((p) => `${p.id}. ${p.title} → ${p.coder}${p.files.length ? ` (${p.files.join(', ')})` : ''}\n   ${p.detail}`),
@@ -358,8 +361,9 @@ export class Autopilot {
     this.save();
     this.note(project, 'System', `💡 ${origin === 'VD' ? 'Din idé' : 'Teamets förslag'} läggs in i autopiloten – ${planner.name} gör delar av den…`);
     try {
-      const answer = await this.deps.ask(
-        planner.id,
+      const asked = await this.askPlanner(
+        project,
+        chatAis,
         'Du är projektledare. Ett bygge pågår redan; lägg till NYA delar för idén nedan, efter de som finns (1–4 delar). ' +
           'Bygg vidare på koden som finns – skriv inte om allt. Krocka inte: rör helst inte filer som en pågående del (🔨/🔍) jobbar med; ' +
           'måste du, säg det i detail så väntar den delen. Ge varje del till den kodare som passar bäst. ' +
@@ -379,9 +383,9 @@ export class Autopilot {
           .filter(Boolean)
           .join('\n\n'),
       );
-      const plan = answer.text ? parsePlan(answer.text) : { brief: '', parts: [] };
+      const plan = asked.plan;
       if (!plan.parts.length) {
-        this.note(project, 'System', `Idén kunde inte göras om till delar: ${answer.error ?? 'svaret gick inte att läsa'}. Försök igen.`);
+        this.note(project, 'System', `Idén kunde inte göras om till delar: ${asked.error ?? 'svaret gick inte att läsa'}. Försök igen.`);
         return { ok: false, error: 'inga delar' };
       }
       const first = state.parts.reduce((m, p) => Math.max(m, p.id), 0) + 1;
@@ -400,7 +404,7 @@ export class Autopilot {
       this.save();
       this.note(
         project,
-        planner.name,
+        asked.by?.name ?? planner.name,
         [
           `Nya delar i planen${origin === 'VD' ? '' : ' (från förbättringsrundan)'}:`,
           ...added.map((p) => `${p.id}. ${p.title} → ${p.coder}${p.files.length ? ` (${p.files.join(', ')})` : ''}\n   ${p.detail}`),
@@ -497,6 +501,28 @@ export class Autopilot {
   }
 
   /** Every finished job: the autopilot's own ones go to review. */
+  /**
+   * A plan from the first chat AI that gives one: planning is a long answer, so it
+   * gets more time, and a slow or busy planner hands over to the next.
+   */
+  private async askPlanner(
+    project: string,
+    chatAis: Array<{ id: string; name: string }>,
+    system: string,
+    user: string,
+  ): Promise<{ plan: ReturnType<typeof parsePlan>; by?: { id: string; name: string }; error?: string }> {
+    let error: string | undefined;
+    for (const who of chatAis) {
+      const answer = await this.deps.ask(who.id, system, user, { timeoutMs: PLAN_TIMEOUT_MS });
+      const plan = answer.text ? parsePlan(answer.text) : { brief: '', parts: [] };
+      if (plan.parts.length) return { plan, by: who };
+      error = answer.error ?? 'svaret gick inte att läsa';
+      const next = chatAis[chatAis.indexOf(who) + 1];
+      if (next) this.note(project, 'System', `${who.name} kunde inte planera (${error}) – ${next.name} tar över.`);
+    }
+    return { plan: { brief: '', parts: [] }, error };
+  }
+
   /** Finished jobs being reviewed right now (in this process). */
   private handling = new Set<string>();
 
