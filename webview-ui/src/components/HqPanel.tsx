@@ -15,7 +15,8 @@ export type HqTab =
   | 'board'
   | 'staff'
   | `dm-${number}`
-  | `project=${string}`;
+  | `project=${string}`
+  | 'build';
 
 interface HqOpen {
   tab: HqTab;

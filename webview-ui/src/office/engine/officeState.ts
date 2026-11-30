@@ -39,7 +39,7 @@ import type {
 } from '../types.js';
 import { CharacterState, Direction, PetState, TILE_SIZE } from '../types.js';
 import { tickBlink } from './blink.js';
-import { createCharacter, restInChair, updateCharacter, updateHelper } from './characters.js';
+import { createCharacter, restInChair, updateBuilder, updateCharacter, updateHelper } from './characters.js';
 import { advanceMatrixEffect, startMatrixEffect } from './matrixEffectState.js';
 import { createPet, updatePet } from './petEntity.js';
 import { anchorTile, closestFreeSeat } from './seatPlacement.js';
@@ -208,10 +208,21 @@ export class OfficeState {
 
     // First pass: try to keep characters at their existing seats
     for (const ch of this.characters.values()) {
+      // Someone up and about stays where they are (the layout changes while
+      // Freebuff builds; snapping everyone back to their chairs each piece
+      // looked like teleporting) — unless the floor under them is gone.
+      const standing = !!ch.building || ch.state !== CharacterState.TYPE;
+      const onFloor = isWalkable(ch.tileCol, ch.tileRow, this.tileMap, this.blockedTiles);
+      if (!ch.building && ch.path.some((t) => !isWalkable(t.col, t.row, this.tileMap, this.blockedTiles))) {
+        ch.path = [];
+        ch.moveProgress = 0;
+        if (ch.state === CharacterState.WALK) ch.state = CharacterState.IDLE;
+      }
       if (ch.seatId && this.seats.has(ch.seatId)) {
         const seat = this.seats.get(ch.seatId)!;
         if (!seat.assigned) {
           seat.assigned = true;
+          if (standing && (onFloor || (ch.tileCol === seat.seatCol && ch.tileRow === seat.seatRow))) continue;
           // Snap character to seat position
           ch.tileCol = seat.seatCol;
           ch.tileRow = seat.seatRow;
@@ -282,6 +293,65 @@ export class OfficeState {
 
     // Reconcile pets against the layout roster (handles editor add/remove)
     this.rebuildPetsFromLayout(layout);
+
+    // The builder finds its way again over the new floor.
+    for (const ch of this.characters.values()) if (ch.building) this.routeBuilder(ch);
+  }
+
+  /** AI Office: walk `agentId` to the piece it builds (null target: done building). */
+  setBuildTarget(agentId: number | null, target: Tile | null): void {
+    for (const ch of this.characters.values()) {
+      if (ch.building && (ch.id !== agentId || !target)) this.stopBuilding(ch);
+    }
+    if (agentId === null || !target) return;
+    const ch = this.characters.get(agentId);
+    if (!ch || ch.isSubagent || ch.matrixEffect) return;
+    if (ch.building && ch.building.col === target.col && ch.building.row === target.row) return;
+    ch.building = { col: target.col, row: target.row };
+    this.routeBuilder(ch);
+  }
+
+  private stopBuilding(ch: Character): void {
+    ch.building = null;
+    // Finish the step it is on, then back to its own life.
+    ch.path = ch.moveProgress > 0 ? ch.path.slice(0, 1) : [];
+    if (ch.path.length === 0) ch.moveProgress = 0;
+    ch.state = ch.path.length ? CharacterState.WALK : CharacterState.IDLE;
+    ch.wanderTimer = 0.5;
+    ch.frame = 0;
+    ch.frameTimer = 0;
+  }
+
+  /** The builder's way to the walkable tile next to (or on) the piece it builds. */
+  private routeBuilder(ch: Character): void {
+    const t = ch.building;
+    if (!t) return;
+    const spot = isWalkable(t.col, t.row, this.tileMap, this.blockedTiles)
+      ? t
+      : this.closestTile(this.takenTiles({ except: ch.id }), ringsAround(t));
+    if (!spot) return;
+    // Mid-step: keep the step, go on from the tile it walks to.
+    const stepping = ch.moveProgress > 0 && ch.path.length > 0;
+    const from = stepping ? ch.path[0] : { col: ch.tileCol, row: ch.tileRow };
+    if (from.col === spot.col && from.row === spot.row) {
+      ch.path = stepping ? [from] : [];
+      return;
+    }
+    const path = this.withOwnSeatUnblocked(ch, () =>
+      findPath(from.col, from.row, spot.col, spot.row, this.tileMap, this.blockedTiles),
+    );
+    if (path.length === 0) {
+      // No way there (a new room not joined to this one yet): Freebuff hops over.
+      ch.tileCol = spot.col;
+      ch.tileRow = spot.row;
+      ch.x = spot.col * TILE_SIZE + TILE_SIZE / 2;
+      ch.y = spot.row * TILE_SIZE + TILE_SIZE / 2;
+      ch.path = [];
+      ch.moveProgress = 0;
+      startMatrixEffect(ch, 'spawn');
+      return;
+    }
+    ch.path = stepping ? [from, ...path] : path;
   }
 
   /** Move a character to a random walkable tile */
@@ -1218,7 +1288,9 @@ export class OfficeState {
         continue; // skip normal FSM while the effect is (or just was) active
       }
 
-      if (ch.isSubagent) {
+      if (ch.building) {
+        updateBuilder(ch, dt, ch.building);
+      } else if (ch.isSubagent) {
         const lead = ch.parentAgentId !== null ? this.characters.get(ch.parentAgentId) : undefined;
         // Helpers gather around the lead's seat, not the lead: an idle lead
         // wanders, and its helpers should not trail it around the office.

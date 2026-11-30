@@ -44,6 +44,7 @@ import { ToolOverlay } from './office/components/ToolOverlay.js';
 import { EditorState } from './office/editor/editorState.js';
 import { EditorToolbar } from './office/editor/EditorToolbar.js';
 import { OfficeState } from './office/engine/officeState.js';
+import { useOfficeBuilder } from './office/useOfficeBuilder.js';
 import { exportLayoutToFile } from './office/layout/exportLayout.js';
 import { isRotatable } from './office/layout/furnitureCatalog.js';
 import { migrateLayoutColors } from './office/layout/layoutSerializer.js';
@@ -86,6 +87,7 @@ function App() {
   }, []);
 
   const editor = useEditorActions(getOfficeState, editorState);
+  useOfficeBuilder(getOfficeState);
 
   const isEditDirty = useCallback(
     () => editor.isEditMode && editor.isDirty,

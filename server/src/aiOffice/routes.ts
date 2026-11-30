@@ -28,7 +28,9 @@ import { codersIn, coderOf, forgetCoder, hireCoder } from './coders.js';
 
 /** A project copy of a coder (Freebuff-<projekt>) idle this long is closed. */
 const TEMP_CODER_IDLE_MS = 10 * 60_000;
+import type { FurnitureAsset } from '../../../core/src/assets/manifestUtils.js';
 import type { HookProvider } from '../../../core/src/provider.js';
+import { registerBuildRoutes } from './buildRoutes.js';
 import { cleanName, cleanRole, limitOf, loadStaff, StaffRoster, targetFor, usageOf } from './staff.js';
 import { usageLimitsMessage } from '../usageLimits.js';
 
@@ -54,12 +56,26 @@ export function registerAiOfficeRoutes(
     /** To start a coder in a project's folder (Claude needs its provider). */
     claudeProvider?: HookProvider;
     bypassPermissions?: () => boolean;
+    /** The furniture catalog, for Freebuff's build chat. */
+    furniture?: () => FurnitureAsset[];
   },
 ): void {
   const { store, runtime, ptyManager, privileged } = deps;
   const roster = new StaffRoster(store, runtime, ptyManager);
   roster.seatAll();
   const chat = new AiOfficeChat(roster, runtime, store, ptyManager);
+  registerBuildRoutes(app, {
+    store,
+    privileged,
+    furniture: deps.furniture ?? (() => []),
+    // What the plain parser doesn't understand, a chat AI reads (Nvidia first: it has the biggest quota).
+    ask: async (system, user) => {
+      const ps = chat.participants();
+      const m = ps.find((p) => /nvidia/i.test(`${p.name} ${p.id}`)) ?? ps[0];
+      if (!m) return { error: 'ingen chatt-AI sitter i kontoret' };
+      return { ...(await chat.ask(m.id, system, user)), who: m.name };
+    },
+  });
   /**
    * A coder working in the project's own folder: the one asked for when it
    * already sits there, else one of the same AI that does, else a new one

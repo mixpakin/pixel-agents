@@ -292,6 +292,7 @@ function registerWhiteboardRoutes(
           allowedHostnames,
         ) === 'privileged',
       claudeProvider,
+      furniture: () => options.assetCache?.furniture?.catalog ?? [],
       bypassPermissions: () =>
         options.store.getAdapter()?.getSetting<boolean>('pixel-agents.bypassPermissions', false) === true,
     });

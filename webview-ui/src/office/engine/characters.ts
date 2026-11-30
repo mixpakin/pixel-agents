@@ -301,6 +301,43 @@ export function updateCharacter(
   }
 }
 
+/**
+ * AI Office: the builder. Walks its path to the piece it builds, then works
+ * there (the typing frames), facing the piece. The office routes it.
+ */
+export function updateBuilder(ch: Character, dt: number, target: { col: number; row: number }): void {
+  ch.frameTimer += dt;
+  if (ch.path.length > 0) {
+    if (ch.state !== CharacterState.WALK) {
+      ch.state = CharacterState.WALK;
+      ch.frame = 0;
+    }
+    if (ch.frameTimer >= WALK_FRAME_DURATION_SEC) {
+      ch.frameTimer -= WALK_FRAME_DURATION_SEC;
+      ch.frame = (ch.frame + 1) % 4;
+    }
+    stepAlongPath(ch, dt);
+    return;
+  }
+  if (ch.state !== CharacterState.TYPE) {
+    const center = tileCenter(ch.tileCol, ch.tileRow);
+    ch.x = center.x;
+    ch.y = center.y;
+    ch.state = CharacterState.TYPE;
+    ch.frame = 0;
+    ch.frameTimer = 0;
+  }
+  if (target.col !== ch.tileCol || target.row !== ch.tileRow) {
+    ch.dir = directionBetween(ch.tileCol, ch.tileRow, target.col, target.row);
+  } else {
+    ch.dir = Direction.DOWN;
+  }
+  if (ch.frameTimer >= TYPE_FRAME_DURATION_SEC) {
+    ch.frameTimer -= TYPE_FRAME_DURATION_SEC;
+    ch.frame = (ch.frame + 1) % 2;
+  }
+}
+
 /** Move along `ch.path` for one frame; on reaching a tile, make it the character's tile. */
 function stepAlongPath(ch: Character, dt: number): void {
   const nextTile = ch.path[0];
@@ -427,7 +464,7 @@ export function getCharacterSprite(ch: Character, sprites: CharacterSprites): Sp
     case CharacterState.TYPE:
       // Resting in its chair (a turn over, or back from wandering). Helpers have no
       // chair: they stand once idle, and keep typing through the gaps between tools.
-      if (!ch.isActive && !ch.isSubagent) return sprites.seated[ch.dir];
+      if (!ch.isActive && !ch.isSubagent && !ch.building) return sprites.seated[ch.dir];
       if (isReadingTool(ch.currentTool)) {
         return sprites.reading[ch.dir][ch.frame % 2];
       }

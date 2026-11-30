@@ -138,6 +138,19 @@ body.embed header h1 { font-size: 17px; }
 body.embed .wrap { padding: 10px; }
 body.embed .log { height: 58vh; }
 body.embed .msg { max-width: 92%; }
+/* Freebuff's build chat */
+.swatches { display: flex; flex-wrap: wrap; gap: 8px; }
+.swatch { width: 54px; height: 40px; padding: 0; display: flex; align-items: flex-end; justify-content: center; font-size: 11px; color: #fff; text-shadow: 1px 1px 0 #000; }
+.swatch img { width: 48px; height: 48px; image-rendering: pixelated; }
+.pattern { width: 60px; height: 60px; padding: 4px; }
+.catalog { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
+.item { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 4px; min-height: 120px; font-size: 13px; text-align: center; }
+.item img { max-width: 72px; max-height: 72px; image-rendering: pixelated; flex: 1 1 auto; object-fit: contain; }
+.item.hit { border-color: var(--amber); background: #3d3320; }
+.item .size { color: var(--muted); font-size: 11px; }
+.progress { height: 12px; background: var(--bg-dark); border: 2px solid var(--border); }
+.progress > div { height: 100%; background: var(--green); width: 0; transition: width .4s; }
+#bLog { height: 32vh; }
 </style>
 </head>
 <body>
@@ -157,7 +170,67 @@ body.embed .msg { max-width: 92%; }
   <button type="button" data-tab="project">Projektchatt</button>
   <button type="button" data-tab="board">Tavla</button>
   <button type="button" data-tab="staff">Personal</button>
+  <button type="button" data-tab="build">🔨 Bygg kontoret</button>
 </nav>
+
+<section class="page" id="page-build">
+  <div class="wrap">
+    <div class="row">
+      <span class="hint">Rum:</span>
+      <select id="bRoom" aria-label="Rum att bygga i"></select>
+      <span class="hint" id="bSize"></span>
+      <span class="hint" id="bWho"></span>
+    </div>
+    <div class="box" id="bJob" style="display:none">
+      <div class="row"><b id="bJobTitle"></b><span class="hint" id="bJobCount"></span><button type="button" class="danger" id="bStop">Stoppa bygget</button></div>
+      <div class="progress"><div id="bJobBar"></div></div>
+    </div>
+    <div class="log" id="bLog"></div>
+    <form class="row" id="bForm" autocomplete="off">
+      <input id="bText" style="flex:1 1 300px" maxlength="1000" placeholder="Säg till Freebuff: gör kontoret 20x12, blå tapet, lägg till två växter, sök dator…">
+      <button class="primary" type="submit">Skicka</button>
+      <button type="button" id="bUndo" title="Ta tillbaka det senaste bygget – allt blir som innan">Ångra senaste bygget</button>
+    </form>
+    <div class="row" id="bPending" style="display:none">
+      <span id="bPendingText" class="hint"></span>
+      <button type="button" class="primary" id="bYes">Bygg</button>
+      <button type="button" id="bNo">Avbryt</button>
+    </div>
+    <div class="box">
+      <h3>Storlek</h3>
+      <div class="row">
+        <label>Bredd <input type="number" id="bW" min="3" max="60" style="width:70px"></label>
+        <span>×</span>
+        <label>Höjd <input type="number" id="bH" min="3" max="60" style="width:70px"></label>
+        <button type="button" class="primary" id="bResize">Bygg om rummet</button>
+        <span class="hint">Snabbval:</span>
+        <span id="bPresets" class="row"></span>
+      </div>
+      <div class="hint">Storleken är golvet innanför väggarna, i rutor. Rummet växer åt höger och nedåt; står ett projektrum i vägen flyttar Freebuff det.</div>
+    </div>
+    <div class="box">
+      <h3>Tapet</h3>
+      <div class="swatches" id="bWalls"></div>
+    </div>
+    <div class="box">
+      <h3>Golv</h3>
+      <div class="hint">Mönster:</div>
+      <div class="swatches" id="bFloorPatterns"></div>
+      <div class="hint">Färg:</div>
+      <div class="swatches" id="bFloorColors"></div>
+    </div>
+    <div class="box">
+      <h3>Möbler och saker</h3>
+      <div class="row">
+        <input id="bSearch" style="flex:1 1 220px" placeholder="Sök: dator, växt, soffa, tavla…">
+        <label>Antal <input type="number" id="bCount" min="1" max="10" value="1" style="width:60px"></label>
+      </div>
+      <div class="catalog" id="bCatalog"></div>
+      <div class="hint">Klicka på en bild så hämtar Freebuff den och ställer den på en ledig plats i rummet. Vill du ta bort något: skriv t.ex. "ta bort soffan".</div>
+    </div>
+    <div class="hint">Freebuff går till varje bit i kontoret och bygger den. Enkla kommandon förstår han själv; annat läser en chatt-AI (Nvidia först) åt honom. Allt kan ångras.</div>
+  </div>
+</section>
 
 <section class="page" id="page-chat">
   <div class="wrap">
@@ -428,7 +501,7 @@ body.embed .msg { max-width: 92%; }
     }
     if (h === 'chat') return 'project';
     if (h === 'meet') return 'project'; // the conference room merged into the project chat
-    return ['project', 'board', 'staff'].includes(h) ? h : null;
+    return ['project', 'board', 'staff', 'build'].includes(h) ? h : null;
   }
   const fromHash = readHash();
   if (fromHash) tab = fromHash;
@@ -449,6 +522,7 @@ body.embed .msg { max-width: 92%; }
     chatRef.v = ''; meetRef.v = ''; dmRef.v = ''; peopleKey = ''; boardKey = '';
     renderAll(true);
     if (name === 'project') { pcKey = ''; loadProjectChat().then(renderProjectChat); }
+    if (name === 'build') { buildKeys = {}; loadBuild().then(renderBuild); }
   }
   $('tabs').addEventListener('click', (e) => { if (e.target.dataset && e.target.dataset.tab) showTab(e.target.dataset.tab); });
 
@@ -1474,6 +1548,130 @@ body.embed .msg { max-width: 92%; }
     } finally { $('hireBtn').disabled = false; }
   });
 
+  // ── Freebuff builds the office ───────────────────────────
+  let build = null;
+  let buildKeys = {};
+  let buildRoom = 'kontoret';
+  try { buildRoom = localStorage.getItem('aioffice-build-room') || 'kontoret'; } catch {}
+  let seenSearch = '';
+  const buildRef = { v: '', first: true };
+  async function loadBuild() {
+    try { build = await call('/api/aioffice/build'); } catch (err) { toast(err.message, true); }
+  }
+  function setBuildRoom(id) {
+    buildRoom = id;
+    try { localStorage.setItem('aioffice-build-room', id); } catch {}
+    buildKeys.room = '';
+  }
+  async function buildSend(path, payload) {
+    try {
+      const res = await call(path, 'POST', payload);
+      if (res && res.room) setBuildRoom(res.room);
+      await loadBuild();
+      renderBuild();
+    } catch (err) { toast(err.message, true); }
+  }
+  const buildDo = (action) => buildSend('/api/aioffice/build/do', { room: buildRoom, action });
+  function renderBuild() {
+    if (!build) return;
+    const rooms = build.rooms || [];
+    if (!rooms.some((r) => r.id === buildRoom) && rooms.length) setBuildRoom(rooms[0].id);
+    const room = rooms.find((r) => r.id === buildRoom);
+    // Rooms
+    const roomKey = JSON.stringify(rooms) + buildRoom;
+    if (buildKeys.room !== roomKey && !editing($('bRoom'))) {
+      buildKeys.room = roomKey;
+      $('bRoom').replaceChildren(...rooms.map((r) => el('option', { value: r.id }, `${r.name} (${r.w} × ${r.h})`)));
+      $('bRoom').value = buildRoom;
+      if (room) {
+        $('bSize').textContent = `Golvet är ${room.w} × ${room.h} rutor.`;
+        if (!editing($('bW').parentNode.parentNode)) { $('bW').value = room.w; $('bH').value = room.h; }
+      }
+    }
+    $('bWho').textContent = build.builder
+      ? `Byggare: ${build.builder.name}${build.thinking ? ' · funderar…' : ''}`
+      : 'Ingen Freebuff i kontoret – han bygger ändå, men du ser honom inte gå. Anställ Freebuff under Personal.';
+    // The job
+    const job = build.job;
+    $('bJob').style.display = job ? '' : 'none';
+    if (job) {
+      $('bJobTitle').textContent = `🔨 ${job.title}`;
+      $('bJobCount').textContent = `${job.done} / ${job.total}${build.queued ? ` · ${build.queued} till i kö` : ''}`;
+      $('bJobBar').style.width = `${Math.round((job.done / Math.max(1, job.total)) * 100)}%`;
+    }
+    $('bUndo').disabled = !build.canUndo;
+    $('bPending').style.display = build.pending ? '' : 'none';
+    if (build.pending) $('bPendingText').textContent = `Väntar på dig: "${build.pending.text}"`;
+    // Chat
+    const log = build.log || [];
+    const key = log.length + ':' + (log.length ? log[log.length - 1].id : 0);
+    if (key !== buildRef.v) {
+      buildRef.v = key;
+      const $log = $('bLog');
+      const atBottom = $log.scrollHeight - $log.scrollTop - $log.clientHeight < 60;
+      $log.replaceChildren(...log.map((e) => {
+        const vd = e.from === 'VD';
+        return el('div', { class: vd ? 'msg vd' : 'msg' }, el('div', { class: 'who' }, vd ? 'Du (VD)' : e.from), e.text);
+      }));
+      if (atBottom || buildRef.first) $log.scrollTop = $log.scrollHeight;
+      buildRef.first = false;
+    }
+    // Presets, wallpaper, floors (once)
+    if (!buildKeys.static) {
+      buildKeys.static = true;
+      $('bPresets').replaceChildren(...[[10, 10], [14, 10], [20, 12], [24, 14], [30, 16]].map(([w, h]) =>
+        el('button', { type: 'button', onclick: () => buildDo({ do: 'resize', w, h }) }, `${w}×${h}`)));
+      $('bWalls').replaceChildren(...(build.walls || []).map((c) =>
+        el('button', { type: 'button', class: 'swatch', title: `Tapet: ${c.name}`, style: `background:${c.hex}`, onclick: () => buildDo({ do: 'wall', color: c.name }) }, c.name)));
+      $('bFloorColors').replaceChildren(...(build.walls || []).map((c) =>
+        el('button', { type: 'button', class: 'swatch', title: `Golv: ${c.name}`, style: `background:${c.hex}`, onclick: () => buildDo({ do: 'floor', color: c.name }) }, c.name)));
+      $('bFloorPatterns').replaceChildren(...(build.floors || []).map((n) =>
+        el('button', { type: 'button', class: 'swatch pattern', title: `Golvmönster ${n}`, onclick: () => buildDo({ do: 'floor', pattern: n }) },
+          el('img', { src: `/assets/floors/floor_${n - 1}.png`, alt: `Mönster ${n}` }))));
+    }
+    // A search Freebuff answered fills the search field.
+    if (build.search && build.search !== seenSearch) {
+      seenSearch = build.search;
+      if (!editing($('bSearch').parentNode)) $('bSearch').value = build.search;
+    }
+    renderCatalog();
+  }
+  function renderCatalog() {
+    if (!build) return;
+    const q = $('bSearch').value.trim().toLowerCase();
+    const hits = new Set(q && q === (build.search || '').toLowerCase() ? build.searchHits || [] : []);
+    const stem = q.replace(/(arna|erna|orna|na|en|et|n|r)$/, '');
+    const offers = (build.offers || []).filter((o) => !q || hits.has(o.id) ||
+      [q, stem].some((w) => w.length >= 2 && (o.label.toLowerCase().includes(w) || o.id.toLowerCase().includes(w) || o.category.toLowerCase().includes(w))));
+    const key = q + '|' + offers.map((o) => o.id).join(',');
+    if (key === buildKeys.catalog) return;
+    buildKeys.catalog = key;
+    $('bCatalog').replaceChildren(...(offers.length ? offers.map((o) =>
+      el('button', { type: 'button', class: 'item' + (hits.has(o.id) ? ' hit' : ''), title: `Ställ in ${o.label}`,
+        onclick: () => buildDo({ do: 'add', item: o.id, count: Math.max(1, Math.min(10, Number($('bCount').value) || 1)) }) },
+        el('img', { src: o.img, alt: '', loading: 'lazy' }),
+        el('span', null, o.label),
+        el('span', { class: 'size' }, `${o.w}×${o.h} rutor`)))
+      : [el('div', { class: 'hint' }, 'Inget i katalogen matchar. Prova "dator", "växt", "soffa"…')]));
+  }
+  $('bSearch').addEventListener('input', renderCatalog);
+  $('bRoom').addEventListener('change', () => { setBuildRoom($('bRoom').value); renderBuild(); });
+  $('bForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const text = $('bText').value.trim();
+    if (!text) return;
+    $('bText').value = '';
+    buildSend('/api/aioffice/build/say', { room: buildRoom, text });
+  });
+  $('bResize').addEventListener('click', () => buildDo({ do: 'resize', w: Number($('bW').value), h: Number($('bH').value) }));
+  $('bStop').addEventListener('click', () => buildSend('/api/aioffice/build/stop', {}));
+  $('bUndo').addEventListener('click', () => {
+    if (confirm('Ångra det senaste bygget? Kontoret blir som innan det.')) buildSend('/api/aioffice/build/undo', {});
+  });
+  $('bYes').addEventListener('click', () => buildSend('/api/aioffice/build/confirm', {}));
+  $('bNo').addEventListener('click', () => buildSend('/api/aioffice/build/cancel', {}));
+  setInterval(async () => { if (tab === 'build') { await loadBuild(); renderBuild(); } }, 1000);
+
   // ── Render + poll ────────────────────────────────────────
   function renderAll(force) {
     renderSettings();
@@ -1483,6 +1681,7 @@ body.embed .msg { max-width: 92%; }
     if (tab === 'meet') { renderMeeting(); renderLog($('meetLog'), ['meeting'], meetRef); }
     if (tab === 'board') { renderProjects(); renderBoard(force); renderOrg(); }
     if (tab === 'staff') { renderPeople(); renderServices(); renderHire(); }
+    if (tab === 'build') renderBuild();
     const working = agents.filter((a) => a.status === 'working').length;
     const waiting = agents.filter((a) => a.status === 'waiting').length;
     $('summary').textContent = agents.length

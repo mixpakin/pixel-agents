@@ -313,6 +313,8 @@ export const CONTEXT_GAUGE_HEIGHT_PX = 4;
 /** AI Office: the usage HP bar under each name over the heads. */
 export const AI_OFFICE_HP_WIDTH_PX = 60;
 export const AI_OFFICE_HP_HEIGHT_PX = 6;
+/** AI Office: how often the office asks where Freebuff is building. */
+export const AI_OFFICE_BUILD_POLL_MS = 500;
 /** Space between an agent's label and its context gauge. */
 export const CONTEXT_GAUGE_GAP_PX = 4;
 /** The context bar along the foot of each agent card. */

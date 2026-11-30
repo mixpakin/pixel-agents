@@ -237,6 +237,15 @@ export function BottomToolbar({
             HQ
           </Button>
         )}
+        {isBrowserRuntime && serverToken !== null && (
+          <Button
+            onClick={() => openHq('build')}
+            title="Freebuff builds the office: bigger rooms, wallpaper, floors, furniture"
+            className={`${ROW_HEIGHT} press-juice`}
+          >
+            Bygg
+          </Button>
+        )}
         {showSettings && (
           <Button
             variant={isSettingsOpen ? 'active' : 'default'}

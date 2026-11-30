@@ -24,21 +24,24 @@ const VOID = 255;
 const WALL = 0;
 const FLOOR = 1;
 /** The room with its walls: a top wall row, side walls, 9 × 7 floor. */
-const ROOM_W = 11;
-const ROOM_H = 8;
+export const ROOM_W = 11;
+export const ROOM_H = 8;
 const MAX_COLS = 64;
 const MAX_ROWS = 64;
 const WALL_COLOR = { h: 214, s: 30, b: -100, c: -55 };
 const ROOM_HUES = [200, 140, 30, 280, 340, 60, 170, 0, 240, 100];
 
-interface Room {
+export interface Room {
   label: string;
   col: number;
   row: number;
   hue: number;
+  /** Outer size (walls included); absent = the standard ROOM_W × ROOM_H. Freebuff resizes rooms. */
+  w?: number;
+  h?: number;
 }
 
-interface Layout {
+export interface Layout {
   version: 1;
   cols: number;
   rows: number;
@@ -55,7 +58,7 @@ function roomsFile(): string {
   return path.join(os.homedir(), SERVER_JSON_DIR, FILE);
 }
 
-function loadRooms(): Record<string, Room> {
+export function loadRooms(): Record<string, Room> {
   try {
     const raw = JSON.parse(fs.readFileSync(roomsFile(), 'utf-8')) as unknown;
     return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, Room>) : {};
@@ -64,11 +67,11 @@ function loadRooms(): Record<string, Room> {
   }
 }
 
-function saveRooms(rooms: Record<string, Room>): void {
+export function saveRooms(rooms: Record<string, Room>): void {
   writeJsonAtomic(roomsFile(), rooms);
 }
 
-const key = (projectPath: string) => path.resolve(projectPath).toLowerCase();
+export const roomKey = (projectPath: string) => path.resolve(projectPath).toLowerCase();
 
 function hslHex(h: number, s: number, l: number): string {
   const a = s * Math.min(l, 1 - l);
@@ -83,7 +86,7 @@ function hslHex(h: number, s: number, l: number): string {
 }
 
 /** The layout grown to `cols` × `rows` (new tiles empty). */
-function resize(layout: Layout, cols: number, rows: number): void {
+export function resize(layout: Layout, cols: number, rows: number): void {
   const remap = <T>(arr: T[] | undefined, fill: T): T[] => {
     const out: T[] = new Array(cols * rows).fill(fill);
     if (!arr) return out;
@@ -148,8 +151,10 @@ function build(layout: Layout, room: Room): void {
 }
 
 function clear(layout: Layout, room: Room): void {
-  for (let r = 0; r < ROOM_H; r++) {
-    for (let c = 0; c < ROOM_W; c++) {
+  const W = room.w ?? ROOM_W;
+  const H = room.h ?? ROOM_H;
+  for (let r = 0; r < H; r++) {
+    for (let c = 0; c < W; c++) {
       if (room.row + r >= layout.rows || room.col + c >= layout.cols) continue;
       const i = (room.row + r) * layout.cols + (room.col + c);
       layout.tiles[i] = VOID;
@@ -159,12 +164,12 @@ function clear(layout: Layout, room: Room): void {
     }
   }
   layout.furniture = layout.furniture.filter(
-    (f) => !(f.col >= room.col && f.col < room.col + ROOM_W && f.row >= room.row && f.row < room.row + ROOM_H),
+    (f) => !(f.col >= room.col && f.col < room.col + W && f.row >= room.row && f.row < room.row + H),
   );
   layout.areas = (layout.areas ?? []).filter((a) => a.label !== room.label);
 }
 
-function readLayout(): Layout | null {
+export function readLayout(): Layout | null {
   const raw = readLayoutFromFile() as Layout | null;
   if (!raw || raw.version !== 1 || !Array.isArray(raw.tiles)) return null;
   if (!raw.tileColors) raw.tileColors = new Array(raw.cols * raw.rows).fill(null);
@@ -190,7 +195,7 @@ export interface RoomChange {
 /** Make the project's room if it has none. Returns what changed, or null. */
 export function ensureRoom(projectPath: string, projectName: string): RoomChange | null {
   const rooms = loadRooms();
-  if (rooms[key(projectPath)]) return null;
+  if (rooms[roomKey(projectPath)]) return null;
   const layout = readLayout();
   if (!layout) return null;
   let spot = findSpot(layout);
@@ -207,7 +212,7 @@ export function ensureRoom(projectPath: string, projectName: string): RoomChange
   const room: Room = { label, ...spot, hue: ROOM_HUES[Object.keys(rooms).length % ROOM_HUES.length] };
   build(layout, room);
   writeLayoutToFile(layout, { reportToWatchers: true });
-  rooms[key(projectPath)] = room;
+  rooms[roomKey(projectPath)] = room;
   saveRooms(rooms);
   setMapping(projectName, label);
   return { layout, mappings: readConfig().standalone.areaMappings ?? {} };
@@ -216,9 +221,9 @@ export function ensureRoom(projectPath: string, projectName: string): RoomChange
 /** Take the project's room out of the office. Returns what changed, or null. */
 export function removeRoom(projectPath: string, projectName: string): RoomChange | null {
   const rooms = loadRooms();
-  const room = rooms[key(projectPath)];
+  const room = rooms[roomKey(projectPath)];
   if (!room) return null;
-  delete rooms[key(projectPath)];
+  delete rooms[roomKey(projectPath)];
   saveRooms(rooms);
   setMapping(projectName, null);
   const layout = readLayout();
