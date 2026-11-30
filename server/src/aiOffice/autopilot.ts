@@ -257,8 +257,8 @@ export class Autopilot {
         continue;
       }
       // "Freebuff" in the plan is also its project copy "Freebuff-<projekt>".
-      const base = (n: string) => n.split(/-| · /)[0].trim().toLowerCase();
-      let coder = coders.find((c) => c.name === part.coder) ?? coders.find((c) => base(c.name) === base(part.coder));
+      const stem = (n: string) => n.split(/-| · /)[0].trim().toLowerCase();
+      let coder = coders.find((c) => c.name === part.coder) ?? coders.find((c) => stem(c.name) === stem(part.coder));
       if (!coder || busyCoders.has(coder.name)) {
         // Its coder left or is busy: any free coder of the project takes it.
         coder = coders.find((c) => !busyCoders.has(c.name));
