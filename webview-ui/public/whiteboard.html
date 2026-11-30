@@ -197,7 +197,8 @@ body.embed .msg { max-width: 92%; }
       </div>
       <div class="row"><button class="primary" type="button" id="meetStart">Starta mötet</button><span class="hint" id="meetHint"></span></div>
     </div>
-    <div class="box" id="decideBox" style="display:none">
+    <div class="log" id="meetLog"></div>
+    <div class="box" id="decideBox" style="display:none; border-color: var(--accent-bright)">
       <h3>Förslag att besluta</h3>
       <div class="hint" id="decideTopic"></div>
       <div class="staff" id="ideas"></div>
@@ -206,7 +207,6 @@ body.embed .msg { max-width: 92%; }
         <button type="button" id="rejectAllBtn">Avslå alla</button>
       </div>
     </div>
-    <div class="log" id="meetLog"></div>
     <form class="row" id="meetForm" autocomplete="off">
       <input id="meetText" style="flex:1 1 300px" maxlength="4000" placeholder="Säg något i mötet…">
       <button class="primary" type="submit">Skicka</button>
@@ -515,6 +515,8 @@ body.embed .msg { max-width: 92%; }
             el('input', { type: 'checkbox', value: String(i), checked: true }),
             el('div', null, el('div', null, idea.title), idea.detail ? el('div', { class: 'd' }, idea.detail) : null),
           )));
+        // New proposals: bring them into view (the log above can be long).
+        setTimeout(() => $('decideBox').scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
       }
     } else {
       $('decideBox').style.display = 'none';

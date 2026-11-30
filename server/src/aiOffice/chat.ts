@@ -560,7 +560,7 @@ export class AiOfficeChat {
       this.add(
         'System',
         ideas.length
-          ? `Mötet är klart: ${ideas.length} förslag väntar på ditt beslut.`
+          ? `Mötet är klart: ${ideas.length} förslag väntar på ditt beslut – längst ner.`
           : 'Mötet är klart men gav inga förslag.',
         'meeting',
       );
