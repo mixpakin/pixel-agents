@@ -29,6 +29,37 @@ interface LaunchDrawerProps {
   className?: string;
 }
 
+/** Which coder a Directory row hires (AI Office). Claude goes through the
+ *  office's own launch; the others through the server's hire endpoint. */
+type DrawerCli = 'claude' | 'freebuff';
+const DRAWER_CLI_KEY = 'aioffice-drawer-cli';
+const DRAWER_CLIS: ReadonlyArray<{ id: DrawerCli; label: string }> = [
+  { id: 'claude', label: 'Claude' },
+  { id: 'freebuff', label: 'Freebuff' },
+];
+
+function readDrawerCli(): DrawerCli {
+  try {
+    return localStorage.getItem(DRAWER_CLI_KEY) === 'freebuff' ? 'freebuff' : 'claude';
+  } catch {
+    return 'claude';
+  }
+}
+
+/** Start a non-Claude coder in a Directory (server: POST /api/office/hire). */
+async function hireInOffice(cli: DrawerCli, directoryPath: string, token: string): Promise<boolean> {
+  try {
+    const res = await fetch(`/api/office/hire?token=${encodeURIComponent(token)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ai: cli, directoryPath }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 /** AI Office HQ's Personal tab, where chat staff are hired with an API key. */
 function openHqStaff(token: string | null): void {
   if (token === null) return;
@@ -123,9 +154,31 @@ export function LaunchDrawer({
   };
   const pencil = pencilRow && pencilBox ? { directory: pencilRow.directory, ...pencilBox } : null;
 
+  // AI Office: which coder a row hires, remembered per browser.
+  const [cli, setCliState] = useState<DrawerCli>(readDrawerCli);
+  const [hiring, setHiring] = useState(false);
+  const setCli = (next: DrawerCli) => {
+    setCliState(next);
+    try {
+      localStorage.setItem(DRAWER_CLI_KEY, next);
+    } catch {
+      /* per-browser convenience only */
+    }
+  };
+
   // With a roster pick there are no mug shots: the launch wears the pick.
-  const select = (directory: Directory, palette?: number) =>
+  const select = (directory: Directory, palette?: number) => {
+    if (cli !== 'claude' && isBrowserRuntime && serverToken !== null) {
+      if (hiring) return;
+      setHiring(true);
+      void hireInOffice(cli, directory.path, serverToken).then((ok) => {
+        setHiring(false);
+        if (!ok) window.alert(`Kunde inte anställa ${cli}. Är det installerat (npm.cmd i -g ${cli})?`);
+      });
+      return;
+    }
     onSelect(directory, pick ? pick.palette : palette);
+  };
 
   return (
     // Open even with no Directories: `+ Directory` is always worth showing, and
@@ -145,6 +198,27 @@ export function LaunchDrawer({
           className="shrink-0 border-b-2 border-border menu-item menu-item-last"
           onMouseEnter={() => setPencilRow(null)}
         >
+          {isBrowserRuntime && serverToken !== null && (
+            <div className="flex items-center gap-4 px-12 pt-4 pb-2 text-sm text-text-muted">
+              <span>Anställ:</span>
+              {DRAWER_CLIS.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  aria-pressed={cli === option.id}
+                  onClick={() => setCli(option.id)}
+                  className={`px-6 py-1 border-2 rounded-none cursor-pointer ${
+                    cli === option.id
+                      ? 'border-accent bg-accent text-white'
+                      : 'border-border bg-btn-bg text-text-muted hover:text-text'
+                  }`}
+                >
+                  {option.label}
+                </button>
+              ))}
+              {hiring && <span>…</span>}
+            </div>
+          )}
           {isBrowserRuntime && serverToken !== null && (
             <DropdownItem
               onClick={() => openHqStaff(serverToken)}
