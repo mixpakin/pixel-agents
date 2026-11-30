@@ -16,6 +16,7 @@ import { listDirectories } from '../directories.js';
 import { whiteboardAgents } from '../whiteboard.js';
 import { AiOfficeChat } from './chat.js';
 import { Autopilot } from './autopilot.js';
+import { Chef, CHEF_INTERVALS } from './chef.js';
 import { ensureRoom, type RoomChange } from './projectRooms.js';
 import { CoderDiscussions } from './discussion.js';
 import { projectMembers, saveProjectMembers } from './projectMembers.js';
@@ -145,6 +146,34 @@ export function registerAiOfficeRoutes(
       };
     },
   });
+  // The chef: a chat AI that checks each busy project now and then.
+  const chef = new Chef({
+    store,
+    chatAis: () => chat.participants().map((m) => ({ id: m.id, name: m.name })),
+    ask: (staffId, system, user) => chat.ask(staffId, system, user),
+    note: (project, from, text) => chat.projectNote(project, from, text),
+    projectLog: (project) => chat.projectLog(project, 200),
+    jobs: () => jobs.all(),
+    autopilot: (project) => autopilot.view(project),
+  });
+  app.addHook('onClose', async () => chef.dispose());
+
+  app.post('/api/aioffice/chef', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    chef.set(body(request));
+    reply.send({ ok: true });
+  });
+
+  app.post('/api/aioffice/chef/run', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const dir = knownProject(body(request).project);
+    // Answers at once; the report lands in the project chat.
+    void chef.run(dir).then((r) => {
+      if (dir && r.error) chat.projectNote(dir, 'System', `Chefen kunde inte kolla: ${r.error}`);
+    });
+    reply.send({ ok: true });
+  });
+
   // Every project the office made gets its room (projects from before rooms
   // existed included), a moment after start so the layout file is in place.
   const roomsAtStart = setTimeout(() => {
@@ -224,6 +253,7 @@ export function registerAiOfficeRoutes(
       projects: listDirectories([]).map((d) => ({ name: d.name, path: d.path })),
       org: loadOrg(),
       jobs: jobs.all(),
+      chef: { ...chef.settings, chefName: chef.chef()?.name ?? null, intervals: CHEF_INTERVALS },
       briefs: Object.fromEntries(
         listDirectories([]).map((d) => [d.path, fs.existsSync(path.join(d.path, BRIEF_FILE))]),
       ),

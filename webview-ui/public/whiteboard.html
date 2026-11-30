@@ -208,6 +208,14 @@ body.embed .msg { max-width: 92%; }
       <button type="button" class="primary" id="pcAuto" title="Skriv målet (t.ex. &quot;Skapa ett spel där …&quot;): AI:erna planerar, du godkänner, kodarna bygger, chatt-AI:erna granskar och kodarna rättar">Autopilot</button>
       <button type="button" id="pcAskAll" title="De valda kodarna (alla kodare om ingen är vald) svarar, läser varandras svar och svarar igen">Fråga alla kodare</button>
     </form>
+    <div class="row" id="chefRow">
+      <span class="hint">Chef:</span>
+      <select id="chefWho" aria-label="Vem som är chef"></select>
+      <span class="hint">kollar läget</span>
+      <select id="chefEvery" aria-label="Hur ofta chefen kollar"></select>
+      <button type="button" id="chefNow" title="Chefen skriver en lägesrapport för det här projektet nu">Kolla nu</button>
+      <span class="hint" id="chefInfo"></span>
+    </div>
     <div class="box" id="pcAutoBox" style="display:none">
       <h3 id="pcAutoTitle">Autopilot</h3>
       <div class="staff" id="pcAutoParts"></div>
@@ -562,6 +570,7 @@ body.embed .msg { max-width: 92%; }
     }
     $('pcBusy').textContent = pcBusy ? 'AI:erna svarar…' : '';
     renderAutopilot();
+    renderChef();
     $('pcDiscBox').style.display = pcDisc ? '' : 'none';
     $('pcAskAll').disabled = !!pcDisc;
     if (pcDisc) {
@@ -664,6 +673,34 @@ body.embed .msg { max-width: 92%; }
     await loadProjectChat(); renderProjectChat();
   });
   $('pcAutoPreview').addEventListener('click', () => $('previewBtn').click());
+  // ── Chef ──
+  let chefKey = '';
+  function renderChef() {
+    const c = hq.chef;
+    if (!c) { $('chefRow').style.display = 'none'; return; }
+    const chatters = hq.staff.filter((m) => m.hasKey && m.agentId !== null);
+    const key = JSON.stringify([c.staffId, c.minutes, c.chefName, chatters.map((m) => m.id)]);
+    if (key === chefKey || document.activeElement === $('chefWho') || document.activeElement === $('chefEvery')) return;
+    chefKey = key;
+    $('chefWho').replaceChildren(...chatters.map((m) => el('option', { value: m.id, selected: m.name === c.chefName }, m.name)));
+    $('chefEvery').replaceChildren(...c.intervals.map((n) => el('option', { value: String(n), selected: n === c.minutes }, n ? `var ${n}:e minut` : 'aldrig (av)')));
+    $('chefInfo').textContent = c.lastRun ? `senast ${new Date(c.lastRun).toLocaleTimeString('sv-SE', { hour: '2-digit', minute: '2-digit' })}` : '';
+  }
+  async function saveChef() {
+    try {
+      await call('/api/aioffice/chef', 'POST', { staffId: $('chefWho').value, minutes: Number($('chefEvery').value) });
+      toast('Chefen är inställd');
+      chefKey = '';
+      await poll();
+    } catch (err) { toast(err.message, true); }
+  }
+  $('chefWho').addEventListener('change', saveChef);
+  $('chefEvery').addEventListener('change', saveChef);
+  $('chefNow').addEventListener('click', async () => {
+    if (!needProject()) return;
+    try { await call('/api/aioffice/chef/run', 'POST', { project: currentProject }); toast('Chefen kollar – rapporten kommer i chatten'); }
+    catch (err) { toast(err.message, true); }
+  });
   $('pcAskAll').addEventListener('click', async () => {
     const text = $('pcText').value.trim();
     if (!currentProject) { toast('Välj ett projekt först', true); return; }
