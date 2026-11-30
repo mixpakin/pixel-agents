@@ -17,6 +17,7 @@ import { directoryAt } from '../directories.js';
 import { directoryNameFor, hostDirectory } from '../hostDirectory.js';
 import { assignPaletteIfNeeded } from '../paletteAssigner.js';
 import {
+  copilotProvider,
   fccProvider,
   FREEBUFF_WORKING_TOOL,
   freebuffProvider,
@@ -29,6 +30,7 @@ import type { TerminalSession, TerminalSessions } from './terminalSessions.js';
 export const TERMINAL_CLIS = {
   freebuff: { command: 'freebuff', provider: freebuffProvider },
   fcc: { command: 'fcc-claude', provider: fccProvider },
+  copilot: { command: 'copilot', provider: copilotProvider },
 } as const;
 export type TerminalCli = keyof typeof TERMINAL_CLIS;
 

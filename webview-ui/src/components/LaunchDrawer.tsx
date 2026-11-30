@@ -32,18 +32,19 @@ interface LaunchDrawerProps {
 
 /** Which coder a Directory row hires (AI Office). Claude goes through the
  *  office's own launch; the others through the server's hire endpoint. */
-type DrawerCli = 'claude' | 'freebuff' | 'fcc';
+type DrawerCli = 'claude' | 'freebuff' | 'fcc' | 'copilot';
 const DRAWER_CLI_KEY = 'aioffice-drawer-cli';
 const DRAWER_CLIS: ReadonlyArray<{ id: DrawerCli; label: string }> = [
   { id: 'claude', label: 'Claude' },
   { id: 'freebuff', label: 'Freebuff' },
   { id: 'fcc', label: 'fcc-Claude' },
+  { id: 'copilot', label: 'Copilot' },
 ];
 
 function readDrawerCli(): DrawerCli {
   try {
     const saved = localStorage.getItem(DRAWER_CLI_KEY);
-    return saved === 'freebuff' || saved === 'fcc' ? saved : 'claude';
+    return saved === 'freebuff' || saved === 'fcc' || saved === 'copilot' ? saved : 'claude';
   } catch {
     return 'claude';
   }

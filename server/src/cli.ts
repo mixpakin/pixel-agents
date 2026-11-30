@@ -44,7 +44,7 @@ import {
 } from './providers/index.js';
 import { relaunchCoders } from './aiOffice/coders.js';
 import { apiStaffProvider } from './providers/terminal/apiStaff.js';
-import { fccProvider, freebuffProvider } from './providers/terminal/freebuff.js';
+import { copilotProvider, fccProvider, freebuffProvider } from './providers/terminal/freebuff.js';
 import { PixelAgentsServer } from './server.js';
 import {
   defaultPtyHostSocket,
@@ -329,6 +329,7 @@ async function main(): Promise<void> {
       codexProvider,
       freebuffProvider,
       fccProvider,
+      copilotProvider,
       apiStaffProvider,
     ]);
 

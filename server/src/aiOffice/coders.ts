@@ -27,7 +27,7 @@ import type { TerminalSessions } from '../terminal/terminalSessions.js';
  *  default another tool set (fcc's NVIDIA model) can't hijack it. */
 export const CLAUDE_PRO_MODEL = 'opus';
 
-export type CoderAi = 'claude' | 'freebuff' | 'fcc';
+export type CoderAi = 'claude' | 'freebuff' | 'fcc' | 'copilot';
 
 export interface SavedCoder {
   key: string;
@@ -63,7 +63,7 @@ function load(): SavedCoder[] {
         typeof c === 'object' &&
         c !== null &&
         typeof (c as SavedCoder).key === 'string' &&
-        ['claude', 'freebuff', 'fcc'].includes((c as SavedCoder).ai) &&
+        ['claude', 'freebuff', 'fcc', 'copilot'].includes((c as SavedCoder).ai) &&
         typeof (c as SavedCoder).directoryPath === 'string',
     );
   } catch {

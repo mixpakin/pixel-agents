@@ -335,7 +335,7 @@ function registerWhiteboardRoutes(
   });
 
   // Hire: start an AI in an office terminal, in one of the Directories.
-  //   POST /api/office/hire  { ai: 'claude' | 'freebuff', directoryPath } → { agentId }
+  //   POST /api/office/hire  { ai: 'claude' | 'freebuff' | 'fcc' | 'copilot', directoryPath } → { agentId }
   app.post<{ Body: unknown }>('/api/office/hire', async (request, reply) => {
     if (!privileged(request, reply)) return;
     const body = request.body as { ai?: unknown; directoryPath?: unknown } | null;

@@ -81,6 +81,8 @@ function today(baseUrl: string, now: number): string {
 export function defaultLimit(baseUrl: string): UsageLimit {
   if (isNvidia(baseUrl)) return { calls: 1000, period: 'total' };
   if (isGoogle(baseUrl)) return { calls: 200, period: 'day' };
+  // GitHub Models' free tier: the big models allow few requests a day.
+  if (/models\.github\.ai/i.test(baseUrl)) return { calls: 50, period: 'day' };
   return { calls: 200, period: 'day' };
 }
 

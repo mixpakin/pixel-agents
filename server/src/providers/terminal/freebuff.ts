@@ -65,3 +65,7 @@ export const freebuffProvider: HookProvider = {
  *  starts a proxy and then Claude in one command, so the office treats it as a
  *  terminal CLI rather than through Claude's hooks. */
 export const fccProvider: HookProvider = terminalCliProvider('fcc', 'fcc-Claude');
+
+/** GitHub Copilot CLI (`copilot`, npm @github/copilot): a terminal coder on the
+ *  user's Copilot plan. No hooks the office can read, so terminal activity. */
+export const copilotProvider: HookProvider = terminalCliProvider('copilot', 'Copilot');

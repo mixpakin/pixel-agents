@@ -281,6 +281,7 @@ body.embed .msg { max-width: 92%; }
           <option value="claude">Claude (ditt Pro-konto)</option>
           <option value="freebuff">Freebuff</option>
           <option value="fcc">fcc-Claude (NVIDIA)</option>
+          <option value="copilot">GitHub Copilot (ditt Copilot-konto)</option>
         </select>
         <select id="hireDir" aria-label="I vilken mapp"></select>
         <button class="primary" type="submit" id="hireBtn">Anställ</button>
@@ -1190,7 +1191,7 @@ body.embed .msg { max-width: 92%; }
     $('hireBtn').disabled = true;
     try {
       await call('/api/office/hire', 'POST', { ai, directoryPath: $hireDir.value });
-      toast(`${{ freebuff: 'Freebuff', fcc: 'fcc-Claude' }[ai] || 'Claude'} är anställd! Den syns i kontoret om en stund.`);
+      toast(`${{ freebuff: 'Freebuff', fcc: 'fcc-Claude', copilot: 'Copilot' }[ai] || 'Claude'} är anställd! Den syns i kontoret om en stund.`);
       setTimeout(poll, 1500);
     } catch {
       toast('Kunde inte anställa – är programmet installerat?', true);
