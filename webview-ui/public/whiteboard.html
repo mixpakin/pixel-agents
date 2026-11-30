@@ -118,6 +118,10 @@ nav.tabs button.on { color: var(--text); border-bottom-color: var(--accent-brigh
 .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--bg); border: 2px solid var(--accent); padding: 10px 14px; box-shadow: var(--shadow); display: none; max-width: 90vw; z-index: 10; }
 .toast.show { display: block; }
 .error { color: var(--red); }
+body.embed header h1 { font-size: 17px; }
+body.embed .wrap { padding: 10px; }
+body.embed .log { height: 58vh; }
+body.embed .msg { max-width: 92%; }
 </style>
 </head>
 <body>
@@ -245,6 +249,11 @@ nav.tabs button.on { color: var(--text); border-bottom-color: var(--accent-brigh
   const api = (p) => `${p}?token=${encodeURIComponent(token)}`;
   const $ = (id) => document.getElementById(id);
   $('back').href = `/?token=${encodeURIComponent(token)}`;
+  // Inside the office's side panel: no way "back", and a tighter page.
+  if (new URLSearchParams(location.search).get('embed') === '1') {
+    $('back').style.display = 'none';
+    document.body.classList.add('embed');
+  }
 
   function toast(text, isError) {
     const t = $('toast');

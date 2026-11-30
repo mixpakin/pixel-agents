@@ -30,6 +30,7 @@ import {
   recordUsageReport,
   usageLimitsMessage,
 } from './usageLimits.js';
+import { rememberCoder } from './aiOffice/coders.js';
 import { registerAiOfficeRoutes } from './aiOffice/routes.js';
 import { listDirectories } from './directories.js';
 import { isTerminalCli, launchCliAgent } from './terminal/cliAgentLauncher.js';
@@ -306,6 +307,8 @@ function registerWhiteboardRoutes(
       reply.code(500).send({ error: 'launch failed' });
       return;
     }
+    // Brought back automatically when AI Office starts again.
+    rememberCoder(store, agentId, ai, known.path);
     reply.send({ agentId });
   });
 }

@@ -1,0 +1,163 @@
+/**
+ * AI Office: terminal coders (Claude, Freebuff) come back after a restart.
+ *
+ * Every coder hired in the office is remembered in
+ * ~/.pixel-agents/ai-office-coders.json with its folder, name and look (and
+ * Claude's session, so it resumes the same conversation). When AI Office
+ * starts, each is started again. A coder leaves the list only when the VD
+ * removes it from the office (the card's x) — a server shutdown, which ends
+ * every terminal, does not count.
+ */
+
+import * as crypto from 'crypto';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
+import type { AgentRuntime } from '../agentRuntime.js';
+import type { AgentStateStore } from '../agentStateStore.js';
+import { SERVER_JSON_DIR } from '../constants.js';
+import { writeJsonAtomic } from '../jsonFileWatcher.js';
+import type { HookProvider } from '../../../core/src/provider.js';
+import { launchCliAgent } from '../terminal/cliAgentLauncher.js';
+import { launchStandaloneAgent } from '../terminal/standaloneAgentLauncher.js';
+import type { TerminalSessions } from '../terminal/terminalSessions.js';
+
+export type CoderAi = 'claude' | 'freebuff';
+
+export interface SavedCoder {
+  key: string;
+  ai: CoderAi;
+  directoryPath: string;
+  name?: string;
+  palette?: number;
+  /** Claude: resume this session (and its transcript) on restart. */
+  sessionId?: string;
+  transcript?: string;
+}
+
+interface Deps {
+  store: AgentStateStore;
+  runtime: AgentRuntime;
+  ptyManager: TerminalSessions;
+  claudeProvider: HookProvider;
+  bypassPermissions: boolean;
+}
+
+const FILE = 'ai-office-coders.json';
+
+function file(): string {
+  return path.join(os.homedir(), SERVER_JSON_DIR, FILE);
+}
+
+function load(): SavedCoder[] {
+  try {
+    const raw = JSON.parse(fs.readFileSync(file(), 'utf-8')) as unknown;
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(
+      (c): c is SavedCoder =>
+        typeof c === 'object' &&
+        c !== null &&
+        typeof (c as SavedCoder).key === 'string' &&
+        ((c as SavedCoder).ai === 'claude' || (c as SavedCoder).ai === 'freebuff') &&
+        typeof (c as SavedCoder).directoryPath === 'string',
+    );
+  } catch {
+    return [];
+  }
+}
+
+function save(coders: SavedCoder[]): void {
+  try {
+    writeJsonAtomic(file(), coders);
+  } catch (err) {
+    console.error('[Pixel Agents] AI Office: could not save coders:', err);
+  }
+}
+
+/** Live office agent id → saved coder key. */
+const keyByAgent = new Map<number, string>();
+
+/** Remember a coder just hired (agentId is its office agent). */
+export function rememberCoder(store: AgentStateStore, agentId: number, ai: CoderAi, directoryPath: string): void {
+  const agent = store.get(agentId);
+  const coder: SavedCoder = {
+    key: crypto.randomUUID(),
+    ai,
+    directoryPath,
+    ...(agent?.agentName ? { name: agent.agentName } : {}),
+    ...(agent?.palette !== undefined ? { palette: agent.palette } : {}),
+    ...(ai === 'claude' && agent ? { sessionId: agent.sessionId, transcript: agent.jsonlFile } : {}),
+  };
+  save([...load(), coder]);
+  keyByAgent.set(agentId, coder.key);
+}
+
+/** The VD removed this agent from the office: don't bring it back. */
+export function forgetCoder(agentId: number): void {
+  const key = keyByAgent.get(agentId);
+  if (!key) return;
+  keyByAgent.delete(agentId);
+  save(load().filter((c) => c.key !== key));
+}
+
+/** Keep a coder's name for its next start. */
+export function renameCoder(agentId: number, name: string): void {
+  const key = keyByAgent.get(agentId);
+  if (!key) return;
+  const coders = load();
+  const coder = coders.find((c) => c.key === key);
+  if (coder) {
+    coder.name = name;
+    save(coders);
+  }
+}
+
+/** Start every remembered coder again (server start). */
+export function relaunchCoders(deps: Deps): number {
+  const { store, runtime, ptyManager } = deps;
+  if (!ptyManager.isAvailable()) return 0;
+  let started = 0;
+  const kept: SavedCoder[] = [];
+  for (const coder of load()) {
+    if (!fs.existsSync(coder.directoryPath)) {
+      console.warn(`[Pixel Agents] AI Office: ${coder.directoryPath} is gone; ${coder.name ?? coder.ai} not restarted.`);
+      continue;
+    }
+    let agentId: number | null;
+    if (coder.ai === 'claude') {
+      const canResume =
+        !!coder.sessionId && !!coder.transcript && fs.existsSync(coder.transcript);
+      agentId = launchStandaloneAgent(
+        { store, runtime, ptyManager, provider: deps.claudeProvider },
+        {
+          directoryPath: coder.directoryPath,
+          bypassPermissions: deps.bypassPermissions,
+          palette: coder.palette,
+          ...(canResume ? { resume: { sessionId: coder.sessionId!, transcript: coder.transcript! } } : {}),
+        },
+      );
+    } else {
+      agentId = launchCliAgent({ store, runtime, ptyManager }, coder.ai, {
+        directoryPath: coder.directoryPath,
+        palette: coder.palette,
+      });
+    }
+    kept.push(coder);
+    if (agentId === null) continue;
+    started++;
+    keyByAgent.set(agentId, coder.key);
+    const agent = store.get(agentId);
+    if (agent && coder.ai === 'claude') {
+      // A fresh session (nothing to resume) is the one to resume next time.
+      coder.sessionId = agent.sessionId;
+      coder.transcript = agent.jsonlFile;
+    }
+    if (agent && coder.name) {
+      agent.agentName = coder.name;
+      store.broadcast({ type: 'agentTeamInfo', id: agentId, agentName: coder.name });
+    }
+  }
+  save(kept);
+  return started;
+}

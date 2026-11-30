@@ -24,6 +24,7 @@ import { writeJsonAtomic } from '../jsonFileWatcher.js';
 import { assignPaletteIfNeeded } from '../paletteAssigner.js';
 import { API_STAFF_PROVIDER_ID } from '../providers/terminal/apiStaff.js';
 import type { LlmTarget } from './llm.js';
+import { renameCoder } from './coders.js';
 import { serviceById } from './llm.js';
 
 export interface ApiStaffMember {
@@ -219,6 +220,7 @@ export class StaffRoster {
     agent.agentName = name;
     this.broadcastName(agentId, name);
     this.store.persist();
+    renameCoder(agentId, name);
     const staffId = this.staffIdOfAgent(agentId);
     if (staffId) {
       const staff = loadStaff();

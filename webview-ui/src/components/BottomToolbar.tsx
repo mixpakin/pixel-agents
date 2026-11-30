@@ -5,6 +5,7 @@ import { popClass, usePresence } from '../hooks/usePresence.js';
 import { useRosterLaunch } from '../hooks/useRosterLaunch.js';
 import { isBrowserRuntime } from '../runtime.js';
 import { serverToken } from '../transport/serverToken.js';
+import { openHq } from './HqPanel.js';
 import { CharacterRow } from './CharacterPicker.js';
 import { LaunchDrawer } from './LaunchDrawer.js';
 import { Button } from './ui/Button.js';
@@ -33,13 +34,6 @@ interface BottomToolbarProps {
   /** A Directory picked from the + drawer: launch into it (wearing `palette`
    *  when a character was picked first). */
   onLaunch: (directory: Directory, palette?: number) => void;
-}
-
-/** The whiteboard page (public/whiteboard.html), in its own tab, carrying the
- *  office's token so it may read and change the board. */
-function openWhiteboard(token: string | null): void {
-  if (token === null) return;
-  window.open(`/whiteboard.html?token=${encodeURIComponent(token)}`, 'ai-office-whiteboard');
 }
 
 /** Every toolbar button's height: the labelled ones' natural height (26 px
@@ -236,7 +230,7 @@ export function BottomToolbar({
         </Button>
         {isBrowserRuntime && serverToken !== null && (
           <Button
-            onClick={() => openWhiteboard(serverToken)}
+            onClick={() => openHq('chat')}
             title="AI Office HQ: chat, meetings, board and staff"
             className={`${ROW_HEIGHT} press-juice`}
           >

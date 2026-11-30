@@ -42,6 +42,7 @@ import {
   hookProviderById,
   hookProviders,
 } from './providers/index.js';
+import { relaunchCoders } from './aiOffice/coders.js';
 import { apiStaffProvider } from './providers/terminal/apiStaff.js';
 import { freebuffProvider } from './providers/terminal/freebuff.js';
 import { PixelAgentsServer } from './server.js';
@@ -511,6 +512,18 @@ async function main(): Promise<void> {
       } catch (err) {
         console.error(`[Pixel Agents] ${err instanceof Error ? err.message : String(err)}`);
       }
+    }
+
+    // AI Office: start every coder the VD had hired (Claude resumes its session).
+    if (ptyManager.isAvailable()) {
+      const restarted = relaunchCoders({
+        store,
+        runtime,
+        ptyManager,
+        claudeProvider,
+        bypassPermissions: adapter.getSetting<boolean>('pixel-agents.bypassPermissions', false),
+      });
+      if (restarted > 0) console.log(`[Pixel Agents] AI Office: ${restarted} coder(s) back at work`);
     }
 
     // Start scanning for external sessions (Claude running in user's terminal)

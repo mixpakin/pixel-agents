@@ -39,6 +39,7 @@ import { hostDirectory } from './hostDirectory.js';
 import { readLayoutFromFile, writeLayoutToFile } from './layoutPersistence.js';
 import { getPaletteCount } from './paletteAssigner.js';
 import type { ConsentEffects } from './providers/hook/consentExecutor.js';
+import { forgetCoder, rememberCoder } from './aiOffice/coders.js';
 import { applyConsentChoice } from './providers/hook/consentExecutor.js';
 import { hooksConsentRequest } from './providers/hook/consentGate.js';
 import { claudeProvider, hookProviderById, hookProviders } from './providers/index.js';
@@ -195,6 +196,8 @@ export function handleClientMessage(
       // A roster pick moves to the front of every office's roster, once an
       // agent wears it: a launch that failed (no PTY, no command) records nothing.
       if (launched === null) break;
+      // AI Office: started again automatically on the next start.
+      rememberCoder(store, launched, 'claude', (msg.directoryPath as string | undefined) ?? process.cwd());
       const recent = recordCharacterUse(picked);
       if (recent) store.broadcast(recent);
       break;
@@ -266,6 +269,8 @@ export function handleClientMessage(
         // never exits) are still removed promptly.
         ctx.ptyManager?.dispose(id);
         runtime.closeAgent(id);
+        // The VD let it go: AI Office does not bring it back on restart.
+        forgetCoder(id);
       }
       break;
     }
@@ -787,7 +792,8 @@ function settingsSnapshot(adapter: StateAdapter | undefined) {
     lastSeenVersion: adapter?.getSetting(KEY_LAST_SEEN_VERSION, '') ?? '',
     extensionVersion: process.env.PIXEL_AGENTS_VERSION ?? '',
     watchAllSessions: adapter?.getSetting(KEY_WATCH_ALL_SESSIONS, false) ?? false,
-    alwaysShowLabels: adapter?.getSetting(KEY_ALWAYS_SHOW_LABELS, false) ?? false,
+    // AI Office: names (and replies) always shown above heads by default.
+    alwaysShowLabels: adapter?.getSetting(KEY_ALWAYS_SHOW_LABELS, true) ?? true,
     ghostHeadlessAgents: adapter?.getSetting(KEY_GHOST_HEADLESS_AGENTS, false) ?? false,
     // A single boolean carrying the CLAUDE provider's preference until the
     // Settings UI grows a per-provider list -- its sole webview reader is the

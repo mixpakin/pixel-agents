@@ -52,6 +52,15 @@ export const LLM_SERVICES: readonly LlmService[] = [
   },
 ];
 
+/**
+ * The model id as the service's API wants it. Tools like LiteLLM (and fcc)
+ * write NVIDIA models as `nvidia_nim/<vendor>/<model>`; the NIM API itself
+ * wants `<vendor>/<model>`.
+ */
+export function normalizeModelId(model: string): string {
+  return model.trim().replace(/^nvidia_nim\//i, '');
+}
+
 export function serviceById(id: string): LlmService | undefined {
   return LLM_SERVICES.find((s) => s.id === id);
 }
@@ -90,7 +99,7 @@ export async function chatCompletion(
       Authorization: `Bearer ${target.apiKey}`,
     },
     body: JSON.stringify({
-      model: target.model,
+      model: normalizeModelId(target.model),
       messages,
       max_tokens: options.maxTokens ?? 600,
       temperature: 0.8,

@@ -50,6 +50,7 @@ import { migrateLayoutColors } from './office/layout/layoutSerializer.js';
 import { overlayProjection } from './office/projection.js';
 import { getPetCount } from './office/sprites/petSpriteData.js';
 import { EditTool, type OfficeLayout, TILE_SIZE } from './office/types.js';
+import { HqPanel } from './components/HqPanel.js';
 import { isBrowserRuntime, isE2E } from './runtime.js';
 import { installTestHooks } from './testHooks.js';
 import { transport } from './transport/index.js';
@@ -953,6 +954,9 @@ function App() {
           onSearch={setConversationSearch}
         />
       )}
+
+      {/* AI Office HQ: chat, conference room, board, staff — docked right. */}
+      {isBrowserRuntime && <HqPanel />}
 
       {/* Every conversation, searched (the sidebar's search field, "See all"). */}
       <ConversationSearch

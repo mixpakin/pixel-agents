@@ -7,6 +7,7 @@ import { useLongPress } from '../hooks/useLongPress.js';
 import { isBrowserRuntime } from '../runtime.js';
 import { serverToken } from '../transport/serverToken.js';
 import { DirectoryCharacterStrip } from './DirectoryCharacterStrip.js';
+import { openHq } from './HqPanel.js';
 import { Dropdown, DropdownItem } from './ui/Dropdown.js';
 import { PixelIcon } from './ui/PixelIcon.js';
 
@@ -58,12 +59,6 @@ async function hireInOffice(cli: DrawerCli, directoryPath: string, token: string
   } catch {
     return false;
   }
-}
-
-/** AI Office HQ's Personal tab, where chat staff are hired with an API key. */
-function openHqStaff(token: string | null): void {
-  if (token === null) return;
-  window.open(`/whiteboard.html?token=${encodeURIComponent(token)}#staff`, 'ai-office-whiteboard');
 }
 
 /** A roster pick waiting for its Directory (useRosterLaunch). */
@@ -221,7 +216,7 @@ export function LaunchDrawer({
           )}
           {isBrowserRuntime && serverToken !== null && (
             <DropdownItem
-              onClick={() => openHqStaff(serverToken)}
+              onClick={() => openHq('staff')}
               className="text-base text-accent-bright"
             >
               + Anställ AI (API-nyckel)
