@@ -181,6 +181,9 @@ button.big { font-size: 16px; padding: 10px 14px; }
 .catalog.small .item { min-height: 96px; }
 .sel-head img { width: 48px; height: 48px; object-fit: contain; image-rendering: pixelated; }
 body.embed #bMap.hidden-map { display: none; }
+details.more { border: 2px solid var(--border); padding: 8px 12px; background: var(--panel); }
+details.more > summary { cursor: pointer; font-weight: 600; }
+details.more[open] > summary { margin-bottom: 8px; }
 .maphead { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 #bMap { max-width: 100%; image-rendering: pixelated; background: #0b0b12; border: 2px solid var(--border); cursor: crosshair; touch-action: none; display: block; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -205,9 +208,9 @@ body.embed #bMap.hidden-map { display: none; }
 </header>
 
 <nav class="tabs" id="tabs">
-  <button type="button" data-tab="project">Projektchatt</button>
-  <button type="button" data-tab="board">Tavla</button>
-  <button type="button" data-tab="staff">Personal</button>
+  <button type="button" data-tab="project">💬 Projekt</button>
+  <button type="button" data-tab="board">📋 Tavla</button>
+  <button type="button" data-tab="staff">👥 Personal</button>
   <button type="button" data-tab="build">🔨 Bygg kontoret</button>
 </nav>
 
@@ -385,16 +388,17 @@ body.embed #bMap.hidden-map { display: none; }
 
 <section class="page" id="page-project">
   <div class="wrap">
+    <div class="bhelp">
+      <b>Så bygger du:</b>
+      <span>① Prata med AI:erna om vad du vill ha</span>
+      <span>② Tryck <b>🚀 Bygg</b> och godkänn planen</span>
+      <span>③ Följ bygget i <b>📺 Live</b> – inte nöjd? <b>✨ Förbättra</b></span>
+    </div>
     <div class="row">
       <span class="hint">Projekt:</span>
       <select id="pcProject" aria-label="Projekt"></select>
+      <button type="button" class="big" id="pcLiveBtn" title="Se spelet/sidan medan den byggs och vad varje kodare gör">📺 Live</button>
       <span class="hint" id="pcBusy"></span>
-    </div>
-    <div class="hint" id="pcTeam">Med i projektet – chatt-AI:er svarar när du skriver; kodare jobbar via <b>Autopilot</b>, <b>Fråga alla kodare</b> eller <b>@Namn</b>:</div>
-    <div class="checks" id="pcMembers"></div>
-    <div class="row">
-      <label title="De ikryssade kodarna (Claude, Copilot, Freebuff…) läser koden och svarar i samtalet – utan att koda – och chatt-AI:erna svarar på det de säger"><input type="checkbox" id="pcTeam2"> 🤝 Kodarna pratar med i samtalet</label>
-      <button type="button" id="pcLiveBtn" title="Se vad kodarna gör just nu och spelet/sidan medan den byggs">📺 Live</button>
     </div>
     <div class="box" id="pcLive" style="display:none">
       <div class="row"><b>📺 Live</b><span class="hint" id="pcLiveInfo"></span>
@@ -407,23 +411,6 @@ body.embed #bMap.hidden-map { display: none; }
         <div id="pcLiveCoders" class="livecoders"></div>
       </div>
     </div>
-    <div class="log" id="pcLog"></div>
-    <form class="row" id="pcForm" autocomplete="off">
-      <input id="pcText" style="flex:1 1 300px" maxlength="4000" placeholder="Skriv till de valda… (eller @Namn till en)">
-      <button class="primary" type="submit">Skicka</button>
-      <button type="button" class="primary" id="pcAuto" title="Chefen gör en plan av det ni pratat om (eller av texten i rutan) och ger varje del till kodaren som passar bäst – du godkänner, kodarna bygger, chatt-AI:erna granskar">Chefen planerar &amp; bygger</button>
-      <button type="button" id="pcIdea" title="Lägg in det du skrivit i rutan (eller det ni senast kom fram till i chatten) i autopiloten medan den bygger – chefen gör nya delar som inte krockar med det som pågår">💡 Lägg in i autopiloten</button>
-      <button type="button" id="pcImprove" title="De valda AI:erna bollar idéer om hur spelet kan bli bättre, sen bygger autopiloten det de kommit fram till (skriv gärna vad du vill förbättra i rutan)">✨ Förbättra</button>
-      <button type="button" id="pcAskAll" title="De valda kodarna (alla kodare om ingen är vald) svarar, läser varandras svar och svarar igen">Fråga alla kodare</button>
-    </form>
-    <div class="row" id="chefRow">
-      <span class="hint">Chef:</span>
-      <select id="chefWho" aria-label="Vem som är chef"></select>
-      <span class="hint" title="Chefen gör autopilotens planer, tolkar Freebuffs byggchatt och skriver lägesrapporter">planerar och kollar läget</span>
-      <select id="chefEvery" aria-label="Hur ofta chefen kollar"></select>
-      <button type="button" id="chefNow" title="Chefen skriver en lägesrapport för det här projektet nu">Kolla nu</button>
-      <span class="hint" id="chefInfo"></span>
-    </div>
     <div class="box" id="pcAutoBox" style="display:none">
       <h3 id="pcAutoTitle">Autopilot</h3>
       <div class="staff" id="pcAutoParts"></div>
@@ -433,7 +420,7 @@ body.embed #bMap.hidden-map { display: none; }
         <div class="autolog" id="pcAutoLog"></div>
       </details>
       <div class="row">
-        <button type="button" class="primary" id="pcAutoApprove">Godkänn plan och bygg</button>
+        <button type="button" class="primary big" id="pcAutoApprove">✅ Godkänn plan och bygg</button>
         <button type="button" id="pcAutoRedo">Gör om planen</button>
         <button type="button" id="pcAutoPause">⏸️ Pausa</button>
         <button type="button" class="primary" id="pcAutoResume">▶️ Fortsätt</button>
@@ -441,17 +428,46 @@ body.embed #bMap.hidden-map { display: none; }
         <button type="button" id="pcAutoPreview">Förhandsvisa</button>
       </div>
     </div>
+    <div class="log" id="pcLog"></div>
+    <form class="row" id="pcForm" autocomplete="off">
+      <input id="pcText" style="flex:1 1 260px" maxlength="4000" placeholder="Skriv vad du vill bygga, eller fråga AI:erna…">
+      <button class="primary big" type="submit">Skicka</button>
+      <button type="button" class="primary big" id="pcBuild" title="Startar bygget – eller lägger till det ni pratat om i bygget som pågår">🚀 Bygg</button>
+      <button type="button" class="big" id="pcImprove" title="AI:erna bollar idéer om hur det kan bli bättre, sen bygger autopiloten det (skriv gärna vad du vill förbättra i rutan)">✨ Förbättra</button>
+      <button type="button" id="pcAuto" style="display:none">Chefen planerar &amp; bygger</button>
+      <button type="button" id="pcIdea" style="display:none">💡 Lägg in i autopiloten</button>
+    </form>
+    <div class="hint" id="pcBuildHint">Tom ruta + 🚀 Bygg = bygg det ni kommit fram till i chatten.</div>
     <div class="row" id="pcDiscBox" style="display:none">
       <span class="hint" id="pcDisc"></span>
       <button type="button" class="danger" id="pcDiscStop">Stoppa diskussionen</button>
     </div>
-    <div class="settings">
+    <details class="more">
+      <summary>⚙️ Vem är med, chef och fler val</summary>
+      <div class="hint" id="pcTeam">Kryssa i vilka som är med i projektet. Chatt-AI:er svarar när du skriver; kodare bygger via 🚀 Bygg eller när du skriver <b>@Namn</b>:</div>
+      <div class="checks" id="pcMembers"></div>
+      <label title="De ikryssade kodarna läser koden och svarar i samtalet – utan att koda"><input type="checkbox" id="pcTeam2"> 🤝 Kodarna pratar med i samtalet</label>
+      <div class="row" id="chefRow">
+      <span class="hint">Chef:</span>
+      <select id="chefWho" aria-label="Vem som är chef"></select>
+      <span class="hint" title="Chefen gör autopilotens planer, tolkar Freebuffs byggchatt och skriver lägesrapporter">planerar och kollar läget</span>
+      <select id="chefEvery" aria-label="Hur ofta chefen kollar"></select>
+      <button type="button" id="chefNow" title="Chefen skriver en lägesrapport för det här projektet nu">Kolla nu</button>
+      <span class="hint" id="chefInfo"></span>
+    </div>
+      <div class="row"><button type="button" id="pcAskAll" title="De valda kodarna svarar, läser varandras svar och svarar igen (sparas i ai-diskussion)">Fråga alla kodare</button></div>
+      <div class="settings">
       <label>Rundor per meddelande <input type="number" min="1" max="10" data-setting="chatRounds"></label>
       <label>Max anrop per gång <input type="number" min="1" max="200" data-setting="maxCalls"></label>
       <label>Kodar-rundor <input type="number" min="1" max="5" data-setting="coderRounds"></label>
     </div>
-    <div class="hint">1 runda = chatt-AI:erna svarar dig en gång; fler rundor = de pratar med varandra. <b>Fråga alla kodare</b>: Claude, Copilot, Freebuff m.fl. skriver var sitt svar i en fil i projektmappen (ai-diskussion), läser sedan varandras svar och svarar igen – så många kodar-rundor du valt. Hela diskussionen samlas i ai-diskussion/DISKUSSION.md.</div>
+    </details>
+    <details class="more">
+      <summary>❓ Hjälp</summary>
+      <div class="hint">1 runda = chatt-AI:erna svarar dig en gång; fler rundor = de pratar med varandra. <b>Fråga alla kodare</b>: Claude, Copilot, Freebuff m.fl. skriver var sitt svar i en fil i projektmappen (ai-diskussion), läser sedan varandras svar och svarar igen – så många kodar-rundor du valt. Hela diskussionen samlas i ai-diskussion/DISKUSSION.md.</div>
     <div class="hint">Här syns allt som händer i projektet: dina meddelanden, chatt-AI:ernas svar och kodarnas rapporter när de blir klara. Kryssa i vilka anställda som är med – valet sparas för den här chatten. Chatt-AI:er svarar direkt. Kodare (Claude, Copilot, Freebuff) får bara riktiga uppgifter – via Autopilot, Fråga alla kodare eller <b>@Namn uppgift</b> – en åt gången; är en upptagen ställs nästa uppgift i kö.</div>
+  </div>
+    </details>
   </div>
 </section>
 
@@ -880,7 +896,7 @@ body.embed #bMap.hidden-map { display: none; }
   $('pcLiveOpen').addEventListener('click', () => $('previewBtn').click());
   setInterval(loadLive, 2000);
 
-  const AUTO_STATUS = { planning: 'planerar…', approve: 'väntar på ditt godkännande', building: 'bygger', paused: 'pausad', done: 'klar', stopped: 'stoppad' };
+  const AUTO_STATUS = { planning: 'chefen gör en plan…', approve: '👉 planen är klar – tryck Godkänn', building: 'bygger', paused: 'pausad', done: 'klar ✅', stopped: 'stoppad' };
   const ago = (t) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'nyss' : `${m} min`; };
   const PART_STATUS = { todo: '⏳ väntar', building: '🔨 byggs', review: '🔍 granskas', done: '✅ klar', failed: '⚠️ inte godkänd' };
   let autoKey = '';
@@ -889,11 +905,11 @@ body.embed #bMap.hidden-map { display: none; }
     const show = !!a && (a.status !== 'stopped' || Date.now() - a.startedAt < 3600_000);
     $('pcAutoBox').style.display = show ? '' : 'none';
     $('pcAuto').disabled = !!a && ['planning', 'approve', 'building', 'paused'].includes(a.status);
-    if (!show) return;
+    if (!show) { $('pcBuild').textContent = '🚀 Bygg'; $('pcBuild').disabled = false; return; }
     const key = JSON.stringify(a) + Math.floor(Date.now() / 60000);
     if (key === autoKey) return;
     autoKey = key;
-    $('pcAutoTitle').textContent = `Autopilot – ${AUTO_STATUS[a.status] || a.status}: ${a.goal}`;
+    $('pcAutoTitle').textContent = `🚀 Bygget – ${AUTO_STATUS[a.status] || a.status}: ${a.goal.split('\n')[0].slice(0, 140)}`;
     $('pcAutoParts').replaceChildren(...(a.parts.length
       ? a.parts.map((p) => el('div', { class: 'person' },
           el('span', { class: 'name' }, `${p.id}. ${p.title}`, p.added ? el('span', { class: 'newpart' }, 'ny') : null),
@@ -906,6 +922,12 @@ body.embed #bMap.hidden-map { display: none; }
     $('pcAutoResume').style.display = (a.status === 'paused' || a.status === 'stopped') && a.parts.some((p) => p.status === 'todo') ? '' : 'none';
     $('pcAutoPreview').style.display = ['building', 'paused', 'done'].includes(a.status) ? '' : 'none';
     $('pcAutoAdding').style.display = a.adding ? '' : 'none';
+    const active = ['planning', 'approve', 'building', 'paused'].includes(a.status);
+    $('pcBuild').textContent = active ? '🚀 Lägg till i bygget' : '🚀 Bygg';
+    $('pcBuild').disabled = !!a.adding || a.status === 'planning';
+    $('pcBuildHint').textContent = active
+      ? 'Bygget pågår. Skriv en idé och tryck 🚀 Lägg till i bygget – den läggs in efter det som byggs.'
+      : 'Tom ruta + 🚀 Bygg = bygg det ni kommit fram till i chatten.';
     // One idea at a time: the buttons wait while the chef turns one into parts.
     $('pcIdea').disabled = !!a.adding;
     $('pcImprove').disabled = !!a.adding;
@@ -962,6 +984,12 @@ body.embed #bMap.hidden-map { display: none; }
     const idea = $('pcText').value.trim();
     $('pcText').value = '';
     autoCall('/api/aioffice/autopilot/idea', { idea }, idea ? 'Idén läggs in i autopiloten' : 'Det ni kom fram till läggs in i autopiloten');
+  });
+  // 🚀 Bygg: starts the autopilot, or adds to the build that is going on.
+  $('pcBuild').addEventListener('click', () => {
+    const a = pcAuto;
+    if (a && ['planning', 'approve', 'building', 'paused'].includes(a.status)) $('pcIdea').click();
+    else $('pcAuto').click();
   });
   $('pcImprove').addEventListener('click', () => {
     const wish = $('pcText').value.trim();
