@@ -155,7 +155,6 @@ body.embed .msg { max-width: 92%; }
 
 <nav class="tabs" id="tabs">
   <button type="button" data-tab="project">Projektchatt</button>
-  <button type="button" data-tab="meet">Konferensrum</button>
   <button type="button" data-tab="board">Tavla</button>
   <button type="button" data-tab="staff">Personal</button>
 </nav>
@@ -205,7 +204,7 @@ body.embed .msg { max-width: 92%; }
     <form class="row" id="pcForm" autocomplete="off">
       <input id="pcText" style="flex:1 1 300px" maxlength="4000" placeholder="Skriv till de valda… (eller @Namn till en)">
       <button class="primary" type="submit">Skicka</button>
-      <button type="button" class="primary" id="pcAuto" title="Skriv målet (t.ex. &quot;Skapa ett spel där …&quot;): AI:erna planerar, du godkänner, kodarna bygger, chatt-AI:erna granskar och kodarna rättar">Autopilot</button>
+      <button type="button" class="primary" id="pcAuto" title="Chefen gör en plan av det ni pratat om (eller av texten i rutan) och ger varje del till kodaren som passar bäst – du godkänner, kodarna bygger, chatt-AI:erna granskar">Chefen planerar &amp; bygger</button>
       <button type="button" id="pcAskAll" title="De valda kodarna (alla kodare om ingen är vald) svarar, läser varandras svar och svarar igen">Fråga alla kodare</button>
     </form>
     <div class="row" id="chefRow">
@@ -409,7 +408,7 @@ body.embed .msg { max-width: 92%; }
   // The group chat is retired from the tabs: the project chat replaced it.
   let tab = 'project';
   try { tab = localStorage.getItem('aioffice-tab') || 'project'; } catch {}
-  if (tab === 'dm' || tab === 'chat') tab = 'project';
+  if (tab === 'dm' || tab === 'chat' || tab === 'meet') tab = 'project';
   // A private chat: the staff id, or the office agent id a click named (#dm-<agentId>).
   let dmStaff = '';
   let dmAgent = null;
@@ -428,7 +427,8 @@ body.embed .msg { max-width: 92%; }
       return 'project';
     }
     if (h === 'chat') return 'project';
-    return ['project', 'meet', 'board', 'staff'].includes(h) ? h : null;
+    if (h === 'meet') return 'project'; // the conference room merged into the project chat
+    return ['project', 'board', 'staff'].includes(h) ? h : null;
   }
   const fromHash = readHash();
   if (fromHash) tab = fromHash;
@@ -652,8 +652,7 @@ body.embed .msg { max-width: 92%; }
   $('pcAuto').addEventListener('click', async () => {
     const goal = $('pcText').value.trim();
     if (!currentProject) { toast('Välj ett projekt först', true); return; }
-    if (!goal) { toast('Skriv målet i rutan först, t.ex. "Skapa ett Snake-spel"', true); return; }
-    if (!pcCrew.some((c) => c.kind === 'coder' && c.chosen)) { toast('Kryssa i minst en kodare i chatten först', true); return; }
+    // Empty box: the chef plans what the chat came to.
     $('pcText').value = '';
     await startAutopilot(goal);
   });
@@ -1215,6 +1214,9 @@ body.embed .msg { max-width: 92%; }
   }
   function renderOrg() {
     const $org = $('org');
+    // The organisation is retired: the chef (project chat) plans who does what.
+    $org.style.display = 'none';
+    if ($org.style.display === 'none') return;
     if (!currentProject) {
       $org.replaceChildren(el('div', { class: 'hint' }, 'Välj eller skapa ett projekt ovan för att bygga dess organisation.'));
       return;

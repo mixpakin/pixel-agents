@@ -87,6 +87,19 @@ export interface MeetingState {
 const NO_ESC_PROVIDERS = new Set(['freebuff']);
 
 const FILE = 'ai-office-chat.json';
+
+/**
+ * When the project's folder was made: a project made again under an old
+ * name starts with an empty chat instead of the old project's history.
+ */
+export function projectBirth(project: string): number {
+  try {
+    const st = fs.statSync(project);
+    return (st.birthtimeMs || st.ctimeMs) - 1000;
+  } catch {
+    return 0;
+  }
+}
 const MAX_LOG = 600;
 /** Transcript lines an employee is shown. */
 const CONTEXT_LINES = 30;
@@ -392,7 +405,10 @@ export class AiOfficeChat {
 
   /** The project's chat: what was asked, what the coders reported. */
   projectLog(project: string, max = 120): ChatEntry[] {
-    return this.log.filter((e) => e.kind === 'project' && e.project === project).slice(-max);
+    const born = projectBirth(project);
+    return this.log
+      .filter((e) => e.kind === 'project' && e.project === project && e.at >= born)
+      .slice(-max);
   }
 
   /** A line in a project's chat from the office (a coder's report, a note). */
@@ -430,7 +446,7 @@ export class AiOfficeChat {
         for (const member of answerers) {
           if (abort.signal.aborted || run.calls >= this.settings.maxCalls) return;
           const history = this.log
-            .filter((e) => e.id >= this.memoryFrom && e.kind === 'project' && e.project === project)
+            .filter((e) => e.id >= this.memoryFrom && e.kind === 'project' && e.project === project && e.at >= projectBirth(project))
             .slice(-CONTEXT_LINES)
             .map((e) => `${e.from}: ${e.text}`)
             .join('\n');
@@ -443,7 +459,9 @@ export class AiOfficeChat {
                   member,
                   answerers,
                   `Ni är i projektchatten för projektet "${projectName}". Där syns VD:s meddelanden och kodarnas rapporter (vad som är gjort). ` +
+                    'Ni är ett team: kom med idéer och förbättringar, bygg vidare på varandra och säg ifrån när något är en dålig idé. Kort och konkret. ' +
                     (round > 0 ? 'Det här är en ny runda: reagera på vad kollegorna just sa – håll med, bygg vidare eller ifrågasätt. ' : '') +
+                    'När ni är överens om vad som ska byggas: säg till VD att trycka "Chefen planerar & bygger". ' +
                     'Svara konkret om projektet. Vill du att en kodare ska göra något: föreslå det för VD, som skickar det med @Namn.' +
                     (brief ? `\n\nProjektbrief:\n${brief.slice(0, 3000)}` : ''),
                 ),

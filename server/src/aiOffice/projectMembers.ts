@@ -40,6 +40,14 @@ export function projectMembers(project: string, officeNames: string[]): string[]
   return officeNames.filter((n) => wanted.includes(n.toLowerCase()));
 }
 
+/** A project made again under an old name starts with the default members. */
+export function clearProjectMembers(project: string): void {
+  const all = load();
+  if (!(project in all)) return;
+  delete all[project];
+  writeJsonAtomic(file(), all);
+}
+
 export function saveProjectMembers(project: string, names: string[]): void {
   const all = load();
   all[project] = [...new Set(names.map((n) => n.trim()).filter(Boolean))].slice(0, 50);

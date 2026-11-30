@@ -18,10 +18,13 @@ import { SERVER_JSON_DIR } from '../constants.js';
 import { writeJsonAtomic } from '../jsonFileWatcher.js';
 import type { Job, JobTracker } from './jobs.js';
 import { readBrief, writeBrief } from './jobs.js';
+import { projectBirth } from './chat.js';
 
 export interface Crew {
   agentId: number;
   name: string;
+  /** What it is good at, and how much quota it has left (for the plan). */
+  about?: string;
 }
 
 export interface PlanPart {
@@ -59,6 +62,8 @@ export interface AutopilotDeps {
   place: (project: string, coder: Crew) => Promise<Crew>;
   /** The project chat's recent lines, so a plan knows what was decided there. */
   history: (project: string) => string;
+  /** False when the coder's quota is out: its part goes to the next best coder. */
+  canWork: (coder: Crew) => boolean;
 }
 
 const FILE = 'ai-office-autopilot.json';
@@ -70,7 +75,10 @@ function stateFile(): string {
 }
 
 /** The plan out of a model's answer (JSON, possibly wrapped in prose). */
-export function parsePlan(text: string): { brief: string; parts: Array<{ title: string; detail: string; files: string[] }> } {
+export function parsePlan(text: string): {
+  brief: string;
+  parts: Array<{ title: string; detail: string; files: string[]; coder?: string }>;
+} {
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
   if (start < 0 || end <= start) return { brief: '', parts: [] };
@@ -79,13 +87,14 @@ export function parsePlan(text: string): { brief: string; parts: Array<{ title: 
     const parts = Array.isArray(data.parts)
       ? data.parts
           .map((p) => {
-            const r = (p ?? {}) as { title?: unknown; detail?: unknown; files?: unknown };
+            const r = (p ?? {}) as { title?: unknown; detail?: unknown; files?: unknown; coder?: unknown };
             return {
               title: typeof r.title === 'string' ? r.title.trim().slice(0, 200) : '',
               detail: typeof r.detail === 'string' ? r.detail.trim().slice(0, 1500) : '',
               files: Array.isArray(r.files)
                 ? r.files.filter((f): f is string => typeof f === 'string').map((f) => f.trim()).filter(Boolean).slice(0, 10)
                 : [],
+              ...(typeof r.coder === 'string' ? { coder: r.coder.trim().slice(0, 60) } : {}),
             };
           })
           .filter((p) => p.title)
@@ -119,11 +128,13 @@ export class Autopilot {
   }
 
   view(project: string): AutopilotState | null {
-    return this.states[project] ?? null;
+    const s = this.states[project];
+    // An autopilot of an old project under the same name is not this one's.
+    return s && s.startedAt >= projectBirth(project) ? s : null;
   }
 
   private active(project: string): AutopilotState | undefined {
-    const s = this.states[project];
+    const s = this.view(project) ?? undefined;
     return s && (s.status === 'planning' || s.status === 'approve' || s.status === 'building') ? s : undefined;
   }
 
@@ -161,7 +172,8 @@ export class Autopilot {
       'Du är projektledare för AI-kodare som bygger åt VD. Dela upp målet i 2–6 delar som byggs i ordning; ' +
         'varje del ska gå att bygga och testa för sig och säga vilka filer den skapar eller ändrar (relativa sökvägar i projektmappen). ' +
         'Första delen lägger grunden (t.ex. index.html + spelloop) så att resten kan bygga vidare. Håll det enkelt och körbart i webbläsaren om inget annat sägs. ' +
-        'Svara ENDAST med JSON: {"brief":"teknik, stil och regler i några rader","parts":[{"title":"kort","detail":"vad som ska göras, konkret","files":["index.html"]}]}',
+        'Ge varje del till den kodare som passar bäst (styrkor och kvot står nedan; ge inget till en kodare vars kvot är slut, och lägg mest på de som har mycket kvar). ' +
+        'Svara ENDAST med JSON: {"brief":"teknik, stil och regler i några rader","parts":[{"title":"kort","detail":"vad som ska göras, konkret","files":["index.html"],"coder":"exakt namn ur listan"}]}',
       [
         `Mål: ${state.goal}`,
         (() => {
@@ -170,7 +182,7 @@ export class Autopilot {
         })(),
         brief ? `Nuvarande projektbrief:\n${brief.slice(0, 3000)}` : 'Ingen projektbrief än.',
         listing ? `Filer i projektmappen nu: ${listing}` : 'Projektmappen är tom.',
-        `Kodare som ska bygga: ${coders.map((c) => c.name).join(', ')}.`,
+        `Kodare som kan bygga:\n${coders.map((c) => `- ${c.name}: ${c.about ?? 'kodare'}`).join('\n')}`,
       ]
         .filter(Boolean)
         .join('\n\n'),
@@ -187,7 +199,7 @@ export class Autopilot {
     state.parts = plan.parts.map((p, i) => ({
       id: i + 1,
       ...p,
-      coder: coders[i % coders.length].name,
+      coder: (coders.find((c) => c.name.toLowerCase() === (p.coder ?? '').toLowerCase()) ?? coders[i % coders.length]).name,
       status: 'todo',
       fixes: 0,
     }));
@@ -259,6 +271,15 @@ export class Autopilot {
       // "Freebuff" in the plan is also its project copy "Freebuff-<projekt>".
       const stem = (n: string) => n.split(/-| · /)[0].trim().toLowerCase();
       let coder = coders.find((c) => c.name === part.coder) ?? coders.find((c) => stem(c.name) === stem(part.coder));
+      if (coder && !this.deps.canWork(coder)) {
+        // Its quota is out: the next best coder with quota left takes the part.
+        const next = coders.find((c) => c !== coder && !busyCoders.has(c.name) && this.deps.canWork(c));
+        if (next) {
+          this.deps.note(state.project, 'System', `${coder.name}s kvot är slut – ${next.name} tar del ${part.id}.`);
+          coder = next;
+          part.coder = next.name;
+        }
+      }
       if (!coder || busyCoders.has(coder.name)) {
         // Its coder left or is busy: any free coder of the project takes it.
         coder = coders.find((c) => !busyCoders.has(c.name));
@@ -316,8 +337,8 @@ export class Autopilot {
       if (part.fixes < AUTOPILOT_MAX_FIXES) {
         part.fixes++;
         const other =
-          coders.find((c) => c.name !== part.coder && /claude/i.test(c.name)) ??
-          coders.find((c) => c.name !== part.coder) ??
+          coders.find((c) => c.name !== part.coder && /claude/i.test(c.name) && this.deps.canWork(c)) ??
+          coders.find((c) => c.name !== part.coder && this.deps.canWork(c)) ??
           coders[0];
         this.deps.note(
           state.project,

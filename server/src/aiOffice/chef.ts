@@ -17,7 +17,7 @@ import { SERVER_JSON_DIR } from '../constants.js';
 import { listDirectories } from '../directories.js';
 import { writeJsonAtomic } from '../jsonFileWatcher.js';
 import type { AutopilotState } from './autopilot.js';
-import type { ChatEntry } from './chat.js';
+import { type ChatEntry, projectBirth } from './chat.js';
 import type { Job } from './jobs.js';
 
 const FILE = 'ai-office-chef.json';
@@ -140,7 +140,8 @@ export class Chef {
   private facts(project: string, since: number): { active: boolean; text: string } {
     const now = Date.now();
     const mins = (t: number) => `${Math.max(0, Math.round((now - t) / 60000))} min`;
-    const jobs = Object.values(this.deps.jobs()).filter((j) => j.project === project);
+    const born = projectBirth(project);
+    const jobs = Object.values(this.deps.jobs()).filter((j) => j.project === project && j.sentAt >= born);
     const open = jobs.filter((j) => j.status === 'running' || j.status === 'queued');
     const recentJobs = jobs.filter((j) => (j.finishedAt ?? j.sentAt) > since);
     const log = this.deps.projectLog(project);

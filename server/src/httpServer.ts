@@ -46,6 +46,7 @@ import {
   rememberCoder,
 } from './aiOffice/coders.js';
 import { registerAiOfficeRoutes } from './aiOffice/routes.js';
+import { clearProjectMembers } from './aiOffice/projectMembers.js';
 import { ensureRoom, removeRoom, type RoomChange } from './aiOffice/projectRooms.js';
 import { listDirectories, removeUserDirectory, saveUserDirectory } from './directories.js';
 import { isTerminalCli, launchCliAgent } from './terminal/cliAgentLauncher.js';
@@ -345,6 +346,14 @@ function registerWhiteboardRoutes(
       return;
     }
     options.store.broadcast({ type: 'directoriesLoaded', directories: listDirectories([]) });
+    // A fresh start under an old name: no tasks or chosen members carried over
+    // (the chat and the autopilot go by the folder's birth time).
+    try {
+      saveWhiteboard(loadWhiteboard().filter((t) => t.project !== dir));
+      clearProjectMembers(dir);
+    } catch {
+      /* best effort */
+    }
     // Its own room in the office, where its agents sit.
     broadcastRoom(ensureRoom(dir, name));
     reply.send({ ok: true, path: dir });

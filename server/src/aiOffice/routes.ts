@@ -102,9 +102,45 @@ export function registerAiOfficeRoutes(
     return { agentId: id, name };
   };
 
+  /** What each coder is good at, for the chef's plan (and how much it has left). */
+  const CODER_STRENGTHS: Record<string, string> = {
+    claude: 'starkast: svåra delar, spellogik, arkitektur, buggar som andra inte löser',
+    copilot: 'bra på att fixa, testa och förbättra befintlig kod, granska och städa',
+    freebuff: 'snabb och gratis: tydligt avgränsade delar, UI, grafik med canvas/CSS, enklare funktioner',
+    fcc: 'gratis via NVIDIA: enklare uppgifter, text, README, små ändringar',
+  };
+  /** A coder that hit its quota (seen in its terminal), and until when. */
+  const outOfQuota = new Map<string, number>();
+  const aiOf = (agentId: number) => coderOf(agentId)?.ai ?? store.get(agentId)?.providerId ?? '';
+  const claudeLeft = (): number | null => {
+    const win = usageLimitsMessage('claude').fiveHour;
+    if (!win) return null;
+    return win.resetsAt * 1000 <= Date.now() ? 1 : Math.max(0, (100 - win.usedPercentage) / 100);
+  };
+  const coderAbout = (ai: string, agentId: number): string => {
+    const left = ai === 'claude' ? claudeLeft() : null;
+    const out = (outOfQuota.get(ai) ?? 0) > Date.now();
+    return `${CODER_STRENGTHS[ai] ?? 'kodare'}${left !== null ? `; ${Math.round(left * 100)} % kvar av kvoten` : ''}${out ? '; KVOTEN ÄR SLUT just nu' : ''}${agentId ? '' : ''}`;
+  };
+  const coderCanWork = (agentId: number): boolean => {
+    const ai = aiOf(agentId);
+    if ((outOfQuota.get(ai) ?? 0) > Date.now()) return false;
+    if (ai === 'claude') {
+      const left = claudeLeft();
+      if (left !== null && left < 0.05) return false;
+    }
+    return true;
+  };
+  /** A coder's report that says its quota or credits ran out. */
+  const QUOTA_TEXT = /usage limit|rate limit|quota|out of credits|insufficient credits|limit reached|reached your .*limit|5-hour limit|weekly limit|kvot/i;
+
   const coderName = (agentId: number) => store.get(agentId)?.agentName || `Kodare #${agentId}`;
   // A coder's finished job is reported in its project's chat.
   const jobs = new JobTracker(store, ptyManager, (job) => {
+    // Its quota ran out (it says so in its report): its AI rests for an hour.
+    if (job.summary && QUOTA_TEXT.test(job.summary) && job.empty !== false) {
+      outOfQuota.set(aiOf(job.agentId), Date.now() + 60 * 60_000);
+    }
     if (job.discussion) {
       discussions.onJobFinished(job);
       return;
@@ -138,13 +174,25 @@ export function registerAiOfficeRoutes(
       const ready = new Set(chat.participants().map((m) => m.id));
       const chatCrew = crew.filter((c) => c.member && ready.has(c.member.id));
       const pickedChat = chatCrew.filter((c) => isChosen(c, chosen));
+      // The chef plans: first among the chat AIs.
+      const boss = chef.chef();
+      const chatAis = (pickedChat.length ? pickedChat : chatCrew)
+        .map((c) => ({ id: c.member!.id, name: c.name }))
+        .sort((a, b) => (a.id === boss?.id ? -1 : b.id === boss?.id ? 1 : 0));
+      if (boss && !chatAis.some((c) => c.id === boss.id)) chatAis.unshift(boss);
+      // Coders: those chosen for the project, else every coder in the office.
+      const allCoders = crew.filter((c) => c.kind === 'coder' && c.canSend);
+      const picked = allCoders.filter((c) => isChosen(c, chosen));
       return {
-        chatAis: (pickedChat.length ? pickedChat : chatCrew).map((c) => ({ id: c.member!.id, name: c.name })),
-        coders: crew
-          .filter((c) => c.kind === 'coder' && c.canSend && isChosen(c, chosen))
-          .map((c) => ({ agentId: c.agentId, name: c.name })),
+        chatAis,
+        coders: (picked.length ? picked : allCoders).map((c) => ({
+          agentId: c.agentId,
+          name: c.name,
+          about: coderAbout(c.ai, c.agentId),
+        })),
       };
     },
+    canWork: (coder) => coderCanWork(coder.agentId),
   });
   // The chef: a chat AI that checks each busy project now and then.
   const chef = new Chef({
@@ -541,12 +589,13 @@ export function registerAiOfficeRoutes(
     if (!privileged(request, reply)) return;
     const b = body(request);
     const dir = knownProject(b.project);
-    const goal = typeof b.goal === 'string' ? b.goal.trim() : '';
-    if (!dir || !goal) {
-      reply.code(400).send({ error: 'projekt och mål behövs' });
+    // No goal written: build what the project chat came to.
+    const goal = (typeof b.goal === 'string' ? b.goal.trim() : '') || 'Bygg det vi har kommit fram till i projektchatten.';
+    if (!dir) {
+      reply.code(400).send({ error: 'okänt projekt' });
       return;
     }
-    chat.projectNote(dir, 'VD', `Autopilot: ${goal}`);
+    chat.projectNote(dir, 'VD', `Chefen, planera och bygg: ${goal}`);
     // Planning takes a while: answer now, the plan arrives in the chat.
     void autopilot.start(dir, goal).then((r) => {
       if (!r.ok && r.error !== 'ingen plan') chat.projectNote(dir, 'System', `Autopiloten startade inte: ${r.error}`);
