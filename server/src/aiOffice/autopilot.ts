@@ -37,16 +37,31 @@ export interface PlanPart {
   fixes: number;
   taskId?: string;
   verdict?: string;
+  /** When its coder got it (the log shows how long it has been building). */
+  startedAt?: number;
+  /** Added mid-build from an idea or an improvement round. */
+  added?: boolean;
+}
+
+/** One line of the autopilot's log: what happened, when. */
+export interface AutopilotLogLine {
+  at: number;
+  from: string;
+  text: string;
 }
 
 export interface AutopilotState {
   project: string;
   goal: string;
-  status: 'planning' | 'approve' | 'building' | 'done' | 'stopped';
+  status: 'planning' | 'approve' | 'building' | 'paused' | 'done' | 'stopped';
   brief?: string;
   parts: PlanPart[];
   planner?: string;
   startedAt: number;
+  /** Everything the autopilot said, newest last (the log in HQ). */
+  log?: AutopilotLogLine[];
+  /** An idea being turned into parts right now. */
+  adding?: string;
 }
 
 export interface AutopilotDeps {
@@ -69,6 +84,38 @@ export interface AutopilotDeps {
 const FILE = 'ai-office-autopilot.json';
 const MAX_PARTS = 6;
 export const AUTOPILOT_MAX_FIXES = 2;
+
+/** The project's own code, short, so a planner adding to it knows what is there. */
+function readCode(project: string): string {
+  const out: string[] = [];
+  let left = 14_000;
+  const walk = (dir: string, depth: number) => {
+    if (depth > 2 || left <= 0) return;
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (left <= 0) return;
+      if (e.name.startsWith('.') || /^(node_modules|ai-diskussion|dist|build)$/.test(e.name)) continue;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) walk(full, depth + 1);
+      else if (/\.(html|js|css|json|ts)$/i.test(e.name)) {
+        try {
+          const text = fs.readFileSync(full, 'utf-8').slice(0, Math.min(6000, left));
+          left -= text.length;
+          out.push(`--- ${path.relative(project, full)} ---\n${text}`);
+        } catch {
+          /* unreadable: skip */
+        }
+      }
+    }
+  };
+  walk(project, 0);
+  return out.length ? `Koden som finns (förkortad):\n${out.join('\n')}` : '';
+}
 
 function stateFile(): string {
   return path.join(os.homedir(), SERVER_JSON_DIR, FILE);
@@ -109,8 +156,17 @@ export function parsePlan(text: string): {
 export class Autopilot {
   private states: Record<string, AutopilotState> = {};
   private reviewerTurn = 0;
+  /** Says it in the project chat and keeps it in the autopilot's log. */
+  private readonly note: AutopilotDeps['note'];
 
   constructor(private readonly deps: AutopilotDeps) {
+    this.note = (project, from, text) => {
+      const st = this.states[project];
+      if (st) {
+        st.log = [...(st.log ?? []), { at: Date.now(), from, text: text.slice(0, 600) }].slice(-200);
+      }
+      deps.note(project, from, text);
+    };
     try {
       const raw = JSON.parse(fs.readFileSync(stateFile(), 'utf-8')) as unknown;
       if (raw && typeof raw === 'object' && !Array.isArray(raw)) this.states = raw as Record<string, AutopilotState>;
@@ -135,7 +191,7 @@ export class Autopilot {
 
   private active(project: string): AutopilotState | undefined {
     const s = this.view(project) ?? undefined;
-    return s && (s.status === 'planning' || s.status === 'approve' || s.status === 'building') ? s : undefined;
+    return s && (s.status === 'planning' || s.status === 'approve' || s.status === 'building' || s.status === 'paused') ? s : undefined;
   }
 
   /** Plan the goal; the plan then waits for the VD. */
@@ -155,7 +211,7 @@ export class Autopilot {
     };
     this.states[project] = state;
     this.save();
-    this.deps.note(project, 'System', `Autopilot: ${planner.name} gör en plan för "${state.goal}"…`);
+    this.note(project, 'System', `Autopilot: ${planner.name} gör en plan för "${state.goal}"…`);
     let listing = '';
     try {
       listing = fs
@@ -193,7 +249,7 @@ export class Autopilot {
     if (plan.parts.length === 0) {
       state.status = 'stopped';
       this.save();
-      this.deps.note(project, 'System', `Autopiloten fick ingen plan: ${answer.error ?? 'svaret gick inte att läsa'}. Försök igen.`);
+      this.note(project, 'System', `Autopiloten fick ingen plan: ${answer.error ?? 'svaret gick inte att läsa'}. Försök igen.`);
       return { ok: false, error: 'ingen plan' };
     }
     state.brief = plan.brief;
@@ -206,7 +262,7 @@ export class Autopilot {
     }));
     state.status = 'approve';
     this.save();
-    this.deps.note(
+    this.note(
       project,
       planner.name,
       [
@@ -241,7 +297,7 @@ export class Autopilot {
       /* the coders get the plan in their tasks anyway */
     }
     this.save();
-    this.deps.note(project, 'System', 'Planen är godkänd – autopiloten delar ut delarna till kodarna.');
+    this.note(project, 'System', 'Planen är godkänd – autopiloten delar ut delarna till kodarna.');
     await this.dispatch(state);
     return { ok: true };
   }
@@ -251,8 +307,109 @@ export class Autopilot {
     if (!state) return false;
     state.status = 'stopped';
     this.save();
-    this.deps.note(project, 'System', 'Autopiloten är stoppad. Kodare som redan jobbar gör klart sin del, men inget nytt delas ut.');
+    this.note(project, 'System', 'Autopiloten är stoppad. Kodare som redan jobbar gör klart sin del, men inget nytt delas ut.');
     return true;
+  }
+
+  /** No new parts start; the ones being built finish and are reviewed. */
+  pause(project: string): boolean {
+    const state = this.view(project);
+    if (!state || state.status !== 'building') return false;
+    state.status = 'paused';
+    this.save();
+    this.note(project, 'System', '⏸️ Autopiloten är pausad. Delar som byggs nu görs klart och granskas, men inget nytt delas ut förrän du trycker Fortsätt.');
+    return true;
+  }
+
+  /** Go on building (after a pause or a stop). */
+  async resume(project: string): Promise<boolean> {
+    const state = this.view(project);
+    if (!state || (state.status !== 'paused' && state.status !== 'stopped')) return false;
+    if (!state.parts.length) return false;
+    state.status = 'building';
+    this.save();
+    this.note(project, 'System', '▶️ Autopiloten fortsätter.');
+    await this.dispatch(state);
+    return true;
+  }
+
+  /**
+   * An idea from the VD (or the team) joins the plan being built: the planner turns
+   * it into new parts after the ones there, keeping off files that are being built.
+   * With no autopilot in the project it starts one with the idea as its goal.
+   */
+  async addIdea(project: string, idea: string, origin = 'VD'): Promise<{ ok: boolean; error?: string }> {
+    const state = this.view(project);
+    if (!state) return this.start(project, idea);
+    if (state.status === 'planning') return { ok: false, error: 'planen görs just nu – vänta tills den är klar' };
+    if (state.adding) return { ok: false, error: 'en idé läggs redan in – vänta lite' };
+    const { chatAis, coders } = this.deps.team(project);
+    if (!chatAis.length || !coders.length) return { ok: false, error: 'autopiloten behöver en chatt-AI och en kodare i projektet' };
+    const planner = chatAis[0];
+    const clean = idea.trim().slice(0, 3000);
+    state.adding = clean;
+    this.save();
+    this.note(project, 'System', `💡 ${origin === 'VD' ? 'Din idé' : 'Teamets förslag'} läggs in i autopiloten – ${planner.name} gör delar av den…`);
+    try {
+      const answer = await this.deps.ask(
+        planner.id,
+        'Du är projektledare. Ett bygge pågår redan; lägg till NYA delar för idén nedan, efter de som finns (1–4 delar). ' +
+          'Bygg vidare på koden som finns – skriv inte om allt. Krocka inte: rör helst inte filer som en pågående del (🔨/🔍) jobbar med; ' +
+          'måste du, säg det i detail så väntar den delen. Ge varje del till den kodare som passar bäst. ' +
+          'Svara ENDAST med JSON: {"parts":[{"title":"kort","detail":"vad som ska göras, konkret","files":["index.html"],"coder":"exakt namn ur listan"}]}',
+        [
+          `Idé${origin === 'VD' ? ' från VD' : ' från teamets förbättringsrunda'}: ${clean}`,
+          `Hela målet hittills: ${state.goal}`,
+          state.brief ? `Teknik och stil: ${state.brief}` : '',
+          `Planen nu:\n${state.parts.map((p) => `${p.id}. ${p.title} [${p.status}] (${p.files.join(', ')})`).join('\n')}`,
+          (() => {
+            const h = this.deps.history(project);
+            return h ? `Det som sagts i projektchatten:\n${h}` : '';
+          })(),
+          readCode(project),
+          `Kodare:\n${coders.map((c) => `- ${c.name}: ${c.about ?? 'kodare'}`).join('\n')}`,
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+      );
+      const plan = answer.text ? parsePlan(answer.text) : { brief: '', parts: [] };
+      if (!plan.parts.length) {
+        this.note(project, 'System', `Idén kunde inte göras om till delar: ${answer.error ?? 'svaret gick inte att läsa'}. Försök igen.`);
+        return { ok: false, error: 'inga delar' };
+      }
+      const first = state.parts.reduce((m, p) => Math.max(m, p.id), 0) + 1;
+      const added = plan.parts.slice(0, 4).map((p, i) => ({
+        id: first + i,
+        ...p,
+        coder: (coders.find((c) => c.name.toLowerCase() === (p.coder ?? '').toLowerCase()) ?? coders[i % coders.length]).name,
+        status: 'todo' as const,
+        fixes: 0,
+        added: true,
+      }));
+      state.parts.push(...added);
+      state.goal = `${state.goal}\nTillägg: ${clean}`.slice(-3000);
+      const wasIdle = state.status === 'done' || state.status === 'stopped';
+      if (wasIdle) state.status = 'building';
+      this.save();
+      this.note(
+        project,
+        planner.name,
+        [
+          `Nya delar i planen${origin === 'VD' ? '' : ' (från förbättringsrundan)'}:`,
+          ...added.map((p) => `${p.id}. ${p.title} → ${p.coder}${p.files.length ? ` (${p.files.join(', ')})` : ''}\n   ${p.detail}`),
+          state.status === 'paused'
+            ? '\nAutopiloten är pausad – tryck Fortsätt så byggs de.'
+            : state.status === 'approve'
+              ? '\nDe följer med när du godkänner planen.'
+              : '\nDe byggs när det som pågår är klart.',
+        ].join('\n'),
+      );
+      if (state.status === 'building') await this.dispatch(state);
+      return { ok: true };
+    } finally {
+      state.adding = undefined;
+      this.save();
+    }
   }
 
   stopAll(): void {
@@ -283,7 +440,7 @@ export class Autopilot {
         // Its quota is out: the next best coder with quota left takes the part.
         const next = coders.find((c) => c !== coder && !busyCoders.has(c.name) && this.deps.canWork(c));
         if (next) {
-          this.deps.note(state.project, 'System', `${coder.name}s kvot är slut – ${next.name} tar del ${part.id}.`);
+          this.note(state.project, 'System', `${coder.name}s kvot är slut – ${next.name} tar del ${part.id}.`);
           coder = next;
           part.coder = next.name;
         }
@@ -320,12 +477,13 @@ export class Autopilot {
     });
     if (!sent.sent) {
       part.status = 'failed';
-      this.deps.note(state.project, 'System', `Del ${part.id} kunde inte skickas till ${coder.name} (ingen terminal).`);
+      this.note(state.project, 'System', `Del ${part.id} kunde inte skickas till ${coder.name} (ingen terminal).`);
       return;
     }
     part.status = 'building';
     part.taskId = taskId;
-    this.deps.note(state.project, 'System', `Del ${part.id} "${part.title}" ${fixFrom ? 'tillbaka till' : '→'} ${coder.name}.`);
+    part.startedAt = Date.now();
+    this.note(state.project, 'System', `Del ${part.id} "${part.title}" ${fixFrom ? 'tillbaka till' : '→'} ${coder.name}.`);
   }
 
   /** Every finished job: the autopilot's own ones go to review. */
@@ -333,7 +491,8 @@ export class Autopilot {
     const state = job.project ? this.states[job.project] : undefined;
     const part = state?.parts.find((p) => p.taskId === job.taskId);
     if (!state || !part) return false;
-    if (state.status !== 'building') {
+    // Paused: what was being built is still reviewed (nothing is lost), nothing new starts.
+    if (state.status !== 'building' && state.status !== 'paused') {
       part.status = 'todo';
       this.save();
       return true;
@@ -348,7 +507,7 @@ export class Autopilot {
           coders.find((c) => c.name !== part.coder && /claude/i.test(c.name) && this.deps.canWork(c)) ??
           coders.find((c) => c.name !== part.coder && this.deps.canWork(c)) ??
           coders[0];
-        this.deps.note(
+        this.note(
           state.project,
           'System',
           `Del ${part.id}: ${part.coder} ändrade inga filer. ${other && other.name !== part.coder ? `${other.name} tar över.` : 'Den får ett nytt försök.'}`,
@@ -363,7 +522,7 @@ export class Autopilot {
       }
       part.status = 'failed';
       part.verdict = 'Inga filer levererades';
-      this.deps.note(state.project, 'System', `Del ${part.id} levererade inga filer efter ${part.fixes + 1} försök – titta på den själv.`);
+      this.note(state.project, 'System', `Del ${part.id} levererade inga filer efter ${part.fixes + 1} försök – titta på den själv.`);
       this.save();
       await this.dispatch(state);
       return true;
@@ -389,9 +548,9 @@ export class Autopilot {
     if (!reviewer) {
       part.status = 'failed';
       part.verdict = 'Kunde inte granskas';
-      this.deps.note(state.project, 'System', `Ingen chatt-AI kunde granska del ${part.id} just nu – den räknas inte som klar. Granska den på Tavlan.`);
+      this.note(state.project, 'System', `Ingen chatt-AI kunde granska del ${part.id} just nu – den räknas inte som klar. Granska den på Tavlan.`);
     } else {
-      this.deps.note(state.project, reviewer.name, `Granskning av del ${part.id} "${part.title}":\n${reviewText}`);
+      this.note(state.project, reviewer.name, `Granskning av del ${part.id} "${part.title}":\n${reviewText}`);
       const approved = !/Bedömning:\s*\**\s*Fixa/i.test(reviewText);
       if (approved) {
         part.status = 'done';
@@ -407,7 +566,7 @@ export class Autopilot {
       } else {
         part.status = 'failed';
         part.verdict = 'Underkänd efter rättningar – titta på den själv';
-        this.deps.note(state.project, 'System', `Del ${part.id} blev inte godkänd efter ${AUTOPILOT_MAX_FIXES} rättningar. Autopiloten går vidare; titta på den själv (Ångra finns på Tavlan).`);
+        this.note(state.project, 'System', `Del ${part.id} blev inte godkänd efter ${AUTOPILOT_MAX_FIXES} rättningar. Autopiloten går vidare; titta på den själv (Ångra finns på Tavlan).`);
       }
     }
     this.save();
@@ -416,12 +575,12 @@ export class Autopilot {
   }
 
   private checkDone(state: AutopilotState): void {
-    if (state.status !== 'building') return;
+    if (state.status !== 'building' && state.status !== 'paused') return;
     if (state.parts.some((p) => p.status === 'todo' || p.status === 'building' || p.status === 'review')) return;
     state.status = 'done';
     this.save();
     const failed = state.parts.filter((p) => p.status === 'failed');
-    this.deps.note(
+    this.note(
       state.project,
       'System',
       `Autopiloten är klar: ${state.parts.length - failed.length} av ${state.parts.length} delar godkända` +

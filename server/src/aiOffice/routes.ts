@@ -442,7 +442,10 @@ export function registerAiOfficeRoutes(
       log: chat.projectLog(dir),
       busy: chat.projectBusy(dir),
       discussion: discussions.view(dir),
-      autopilot: autopilot.view(dir),
+      autopilot: (() => {
+        const a = autopilot.view(dir);
+        return a ? { ...a, log: (a.log ?? []).slice(-80) } : null;
+      })(),
     });
   });
 
@@ -643,6 +646,75 @@ export function registerAiOfficeRoutes(
     if (!privileged(request, reply)) return;
     const dir = knownProject(body(request).project);
     reply.send({ ok: !!dir && autopilot.stop(dir) });
+  });
+
+  app.post('/api/aioffice/autopilot/pause', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const dir = knownProject(body(request).project);
+    reply.send({ ok: !!dir && autopilot.pause(dir) });
+  });
+
+  app.post('/api/aioffice/autopilot/resume', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const dir = knownProject(body(request).project);
+    reply.send({ ok: !!dir && (await autopilot.resume(dir)) });
+  });
+
+  // An idea into the running plan: { project, idea } (empty: what the project chat came to lately).
+  app.post('/api/aioffice/autopilot/idea', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const b = body(request);
+    const dir = knownProject(b.project);
+    if (!dir) return reply.code(400).send({ error: 'okänt projekt' });
+    const idea = (typeof b.idea === 'string' ? b.idea.trim() : '') || 'Det vi senast kom fram till i projektchatten.';
+    if (typeof b.idea === 'string' && b.idea.trim()) chat.projectNote(dir, 'VD', `Lägg in i autopiloten: ${idea}`);
+    // Answer at once: the planner takes a while, the chat tells what came of it.
+    void autopilot.addIdea(dir, idea).then((r) => {
+      if (!r.ok && r.error) chat.projectNote(dir, 'System', `Idén kom inte in: ${r.error}.`);
+    });
+    reply.send({ ok: true });
+  });
+
+  /**
+   * Improve the game: the chosen chat AIs talk over what to make better (a few rounds,
+   * as in the chat), then the chef turns what they came to into new parts of the plan.
+   */
+  app.post('/api/aioffice/autopilot/improve', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const b = body(request);
+    const dir = knownProject(b.project);
+    if (!dir) return reply.code(400).send({ error: 'okänt projekt' });
+    const wish = (typeof b.wish === 'string' ? b.wish.trim() : '') || 'Gör spelet bättre och roligare.';
+    const crew = officeCrew(dir);
+    const chosen = chosenNames(dir, crew);
+    const chatIds = new Set(chat.participants().map((m) => m.id));
+    const answerers = crew.filter((c) => c.kind === 'chat' && isChosen(c, chosen)).flatMap((c) => (c.member && chatIds.has(c.member.id) ? [c.member] : []));
+    if (!answerers.length) return reply.code(400).send({ error: 'kryssa i minst en chatt-AI i projektchatten' });
+    const projectName = listDirectories([]).find((d) => d.path === dir)?.name ?? path.basename(dir);
+    const files = (() => {
+      try {
+        return fs.readdirSync(dir).filter((f) => !f.startsWith('.')).slice(0, 40).join(', ');
+      } catch {
+        return '';
+      }
+    })();
+    const text =
+      `Förbättringsrunda: ${wish}\n` +
+      'Kom med 2–4 KONKRETA förbättringar var (vad, varför, ungefär hur), bygg vidare på varandras förslag och enas om de bästa. ' +
+      'Håll det rimligt stort – det byggs ovanpå det som finns.' +
+      (files ? ` Filer i projektet nu: ${files}.` : '');
+    const result = chat.projectSay(dir, projectName, text, answerers, readBrief(dir));
+    if (!result.ok) return reply.code(400).send(result);
+    chat.projectNote(dir, 'System', '💬 Förbättringsrunda: de valda AI:erna bollar idéer – sen lägger chefen in det de kommit fram till i autopiloten.');
+    void (async () => {
+      // Wait for the talk to finish (at most 6 minutes), then build what they came to.
+      const until = Date.now() + 6 * 60_000;
+      await new Promise((r) => setTimeout(r, 3000));
+      while (chat.projectBusy(dir) && Date.now() < until) await new Promise((r) => setTimeout(r, 3000));
+      const r = await autopilot.addIdea(dir, `${wish} – bygg de förbättringar teamet just enades om i projektchatten.`, 'team');
+      if (!r.ok && r.error) chat.projectNote(dir, 'System', `Förbättringarna kom inte in: ${r.error}.`);
+    })();
+    reply.send({ ok: true });
   });
 
   app.post('/api/aioffice/project/discuss/stop', async (request, reply) => {
