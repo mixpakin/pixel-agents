@@ -160,12 +160,15 @@ export function sendTaskToAgent(
   ptyManager: TerminalSessions | undefined,
   agentId: number,
   text: string,
+  options: { paste?: boolean } = {},
 ): boolean {
   const session = ptyManager?.get(agentId);
   if (!session || session.hasExited) return false;
   const line = text.replace(/[\r\n]+/g, ' ').trim();
   if (!line) return false;
-  session.write(line);
+  // Some TUIs (Freebuff) drop typed text that arrives as one burst but take a
+  // bracketed paste, as a real terminal sends for pasted text.
+  session.write(options.paste ? `\x1b[200~${line}\x1b[201~` : line);
   // Enter as its own write, a moment later, so the TUI sees typed text
   // followed by a submit rather than one pasted block.
   setTimeout(() => {

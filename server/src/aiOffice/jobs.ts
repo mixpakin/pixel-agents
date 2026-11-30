@@ -12,6 +12,7 @@
  * id, so the page's whole-board saves never overwrite it.
  */
 
+import { Terminal as HeadlessTerminal } from '@xterm/headless';
 import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -229,8 +230,12 @@ export class JobTracker {
     const where = dir ? `Projektmapp: ${dir} – skapa och ändra filer bara där. ` : '';
     const brief =
       dir && readBrief(dir).trim() ? `Läs ${path.join(dir, BRIEF_FILE)} först (mål och teknik). ` : '';
-    const text = `${where}${brief}Uppgift: ${input.text} — När du är klar: skriv en kort sammanfattning av vad du gjorde.`;
-    const sent = sendTaskToAgent(this.ptyManager, input.agentId, text);
+    // The task first: CLIs title the conversation after the start of the prompt.
+    const text = `${input.text} — (${where}${brief}När du är klar: skriv en kort sammanfattning av vad du gjorde.)`;
+    const provider = this.store.get(input.agentId)?.providerId;
+    const sent = sendTaskToAgent(this.ptyManager, input.agentId, text, {
+      paste: provider === 'freebuff' || provider === 'copilot',
+    });
     if (!sent) return { sent: false };
     this.jobs[input.taskId] = {
       taskId: input.taskId,
@@ -270,7 +275,9 @@ export class JobTracker {
     this.finishing.add(job.taskId);
     try {
       const agent = this.store.get(job.agentId);
-      const said = lastAssistantText(agent?.jsonlFile || undefined, job.sentAt);
+      const said =
+        lastAssistantText(agent?.jsonlFile || undefined, job.sentAt) ??
+        (await this.terminalExcerpt(job.agentId));
       if (said) job.summary = said;
       else if (note) job.summary = note;
       if (job.project && job.snapshot) {
@@ -292,6 +299,35 @@ export class JobTracker {
       }
     } finally {
       this.finishing.delete(job.taskId);
+    }
+  }
+
+  /**
+   * What a coder without a transcript (Freebuff, Copilot) shows on its screen
+   * now: the screen rendered as text, frames and blank lines dropped.
+   */
+  private async terminalExcerpt(agentId: number): Promise<string | undefined> {
+    const session = this.ptyManager?.get(agentId);
+    if (!session) return undefined;
+    try {
+      const rep = await session.replay();
+      const term = new HeadlessTerminal({ cols: rep.cols, rows: rep.rows, scrollback: 300, allowProposedApi: true });
+      await new Promise<void>((resolve) => term.write(rep.data, resolve));
+      const buf = term.buffer.active;
+      const lines: string[] = [];
+      for (let i = 0; i < buf.length; i++) {
+        const line = (buf.getLine(i)?.translateToString(true) ?? '')
+          .replace(/[│┃║╭╮╰╯┌┐└┘├┤─━═▔▁]+/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (line.length > 1 && /[\p{L}\p{N}]/u.test(line)) lines.push(line);
+      }
+      term.dispose();
+      const text = lines.slice(-30).join('\n');
+      if (!text) return undefined;
+      return 'Från terminalen:\n' + (text.length > SUMMARY_CHARS ? '…' + text.slice(-SUMMARY_CHARS) : text);
+    } catch {
+      return undefined;
     }
   }
 

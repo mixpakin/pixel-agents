@@ -18,7 +18,11 @@ import {
 import { prefersReducedMotion } from '../hooks/usePresence.js';
 import { isBrowserRuntime } from '../runtime.js';
 import { serverToken } from '../transport/serverToken.js';
+import { openHq } from '../components/HqPanel.js';
 import { recentAcross } from './recent.js';
+
+/** AI Office (standalone with a token): projects get a chat button. */
+const aiOffice = isBrowserRuntime && serverToken !== null;
 import { timeAgo } from './timeAgo.js';
 import { type ConversationLimits, useConversations } from './useConversations.js';
 
@@ -255,12 +259,13 @@ function DirectorySection({
   const latest = empty ? undefined : Math.max(...conversations.map((c) => c.updatedAt));
   return (
     <section className="mx-6 mb-2">
+      <div className="flex items-stretch gap-2">
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={expanded}
         title={directory.path}
-        className={`group w-full flex items-center gap-6 px-6 ${roomy ? 'py-6' : 'py-3'} border-2 rounded-none cursor-pointer text-left text-sm leading-tight ${
+        className={`group flex-1 min-w-0 flex items-center gap-6 px-6 ${roomy ? 'py-6' : 'py-3'} border-2 rounded-none cursor-pointer text-left text-sm leading-tight ${
           expanded ? 'bg-btn-bg border-border' : 'bg-transparent border-transparent hover:bg-btn-bg'
         } ${empty ? 'text-text-muted' : 'text-text'}`}
       >
@@ -275,6 +280,17 @@ function DirectorySection({
         {/* Like a row: a running agent's status dot, else how long ago the last one was. */}
         <RowTrail running={running} status={runningStatus} at={latest} now={now} push />
       </button>
+      {aiOffice && (
+        <button
+          type="button"
+          onClick={() => openHq(`project=${encodeURIComponent(directory.path)}`, false)}
+          title={`Öppna projektchatten för ${directory.name}`}
+          className="shrink-0 px-6 border-2 border-border bg-btn-bg rounded-none cursor-pointer text-xs text-text hover:border-accent"
+        >
+          Chatt
+        </button>
+      )}
+      </div>
       <Unfold open={expanded}>
         {/* A rule along the bottom: where its drawer ends. */}
         {directory.conversations.length === 0 ? (

@@ -230,7 +230,7 @@ export function BottomToolbar({
         </Button>
         {isBrowserRuntime && serverToken !== null && (
           <Button
-            onClick={() => openHq('chat')}
+            onClick={() => openHq('project')}
             title="AI Office HQ: chat, meetings, board and staff"
             className={`${ROW_HEIGHT} press-juice`}
           >

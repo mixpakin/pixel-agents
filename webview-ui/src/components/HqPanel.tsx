@@ -8,7 +8,14 @@ import { serverToken } from '../transport/serverToken.js';
 const HQ_OPEN_EVENT = 'aioffice-hq';
 
 /** `dm-<agentId>`: the private chat with that office agent (a chat AI). */
-export type HqTab = 'chat' | 'meet' | 'board' | 'staff' | `dm-${number}`;
+export type HqTab =
+  | 'chat'
+  | 'project'
+  | 'meet'
+  | 'board'
+  | 'staff'
+  | `dm-${number}`
+  | `project=${string}`;
 
 interface HqOpen {
   tab: HqTab;

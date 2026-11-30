@@ -154,7 +154,6 @@ body.embed .msg { max-width: 92%; }
 </header>
 
 <nav class="tabs" id="tabs">
-  <button type="button" data-tab="chat">Gruppchatt</button>
   <button type="button" data-tab="project">Projektchatt</button>
   <button type="button" data-tab="meet">Konferensrum</button>
   <button type="button" data-tab="board">Tavla</button>
@@ -376,9 +375,10 @@ body.embed .msg { max-width: 92%; }
   }
 
   // ── Tabs ─────────────────────────────────────────────────
-  let tab = 'chat';
-  try { tab = localStorage.getItem('aioffice-tab') || 'chat'; } catch {}
-  if (tab === 'dm') tab = 'chat';
+  // The group chat is retired from the tabs: the project chat replaced it.
+  let tab = 'project';
+  try { tab = localStorage.getItem('aioffice-tab') || 'project'; } catch {}
+  if (tab === 'dm' || tab === 'chat') tab = 'project';
   // A private chat: the staff id, or the office agent id a click named (#dm-<agentId>).
   let dmStaff = '';
   let dmAgent = null;
@@ -387,7 +387,17 @@ body.embed .msg { max-width: 92%; }
     const h = location.hash.slice(1);
     const m = /^dm-(\d+)$/.exec(h);
     if (m) { dmAgent = Number(m[1]); dmStaff = ''; return 'dm'; }
-    return ['chat', 'project', 'meet', 'board', 'staff'].includes(h) ? h : null;
+    // #project=<folder path>: that project's chat (the sidebar's Chatt button)
+    if (h.startsWith('project=')) {
+      try {
+        const p = decodeURIComponent(h.slice(8));
+        localStorage.setItem('aioffice-project', p);
+        if (typeof setProjectFromHash === 'function') setProjectFromHash(p);
+      } catch {}
+      return 'project';
+    }
+    if (h === 'chat') return 'project';
+    return ['project', 'meet', 'board', 'staff'].includes(h) ? h : null;
   }
   const fromHash = readHash();
   if (fromHash) tab = fromHash;
@@ -419,6 +429,8 @@ body.embed .msg { max-width: 92%; }
   let hq = { staff: [], services: [], settings: {}, log: [], busy: null, meeting: null, projects: [], org: {} };
   let currentProject = '';
   try { currentProject = localStorage.getItem('aioffice-project') || ''; } catch {}
+  // A project named by the link (the sidebar's Chatt button) wins over the saved one.
+  function setProjectFromHash(p) { currentProject = p; pcKey = ''; projKey = ''; boardKey = ''; orgKey = ''; }
   const workedSinceSend = new Set();
 
   // ── Settings ─────────────────────────────────────────────
