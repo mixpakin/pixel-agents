@@ -7,7 +7,8 @@ import { serverToken } from '../transport/serverToken.js';
  *  opens it with openHq(tab); the same tab again closes it. */
 const HQ_OPEN_EVENT = 'aioffice-hq';
 
-export type HqTab = 'chat' | 'meet' | 'board' | 'staff';
+/** `dm-<agentId>`: the private chat with that office agent (a chat AI). */
+export type HqTab = 'chat' | 'meet' | 'board' | 'staff' | `dm-${number}`;
 
 interface HqOpen {
   tab: HqTab;

@@ -167,6 +167,22 @@ body.embed .msg { max-width: 92%; }
   </div>
 </section>
 
+<section class="page" id="page-dm">
+  <div class="wrap">
+    <div class="row">
+      <span class="hint">Privat chatt med</span>
+      <select id="dmWho" aria-label="Vem du chattar med"></select>
+      <span class="hint" id="dmBusy"></span>
+    </div>
+    <div class="log" id="dmLog"></div>
+    <form class="row" id="dmForm" autocomplete="off">
+      <input id="dmText" style="flex:1 1 300px" maxlength="4000" placeholder="Skriv privat…">
+      <button class="primary" type="submit">Skicka</button>
+    </form>
+    <div class="hint">Bara du och den här AI:n ser chatten. Klicka på en chatt-AI i kontoret för att komma hit.</div>
+  </div>
+</section>
+
 <section class="page" id="page-meet">
   <div class="wrap">
     <div class="box">
@@ -314,19 +330,34 @@ body.embed .msg { max-width: 92%; }
   // ── Tabs ─────────────────────────────────────────────────
   let tab = 'chat';
   try { tab = localStorage.getItem('aioffice-tab') || 'chat'; } catch {}
+  if (tab === 'dm') tab = 'chat';
+  // A private chat: the staff id, or the office agent id a click named (#dm-<agentId>).
+  let dmStaff = '';
+  let dmAgent = null;
   // A link may name the tab: whiteboard.html?token=…#staff
-  const fromHash = location.hash.slice(1);
-  if (['chat', 'meet', 'board', 'staff'].includes(fromHash)) tab = fromHash;
-  window.addEventListener('hashchange', () => {
+  function readHash() {
     const h = location.hash.slice(1);
-    if (['chat', 'meet', 'board', 'staff'].includes(h)) showTab(h);
+    const m = /^dm-(\d+)$/.exec(h);
+    if (m) { dmAgent = Number(m[1]); dmStaff = ''; return 'dm'; }
+    return ['chat', 'meet', 'board', 'staff'].includes(h) ? h : null;
+  }
+  const fromHash = readHash();
+  if (fromHash) tab = fromHash;
+  window.addEventListener('hashchange', () => {
+    const h = readHash();
+    if (h) showTab(h);
   });
+  function openDm(staffId) {
+    dmStaff = staffId; dmAgent = null; dmRef.v = '';
+    showTab('dm');
+    setTimeout(() => $('dmText').focus(), 0);
+  }
   function showTab(name) {
     tab = name;
-    try { localStorage.setItem('aioffice-tab', name); } catch {}
+    try { if (name !== 'dm') localStorage.setItem('aioffice-tab', name); } catch {}
     for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('on', b.dataset.tab === name);
     for (const p of document.querySelectorAll('.page')) p.classList.toggle('on', p.id === `page-${name}`);
-    chatRef.v = ''; meetRef.v = ''; peopleKey = ''; boardKey = '';
+    chatRef.v = ''; meetRef.v = ''; dmRef.v = ''; peopleKey = ''; boardKey = '';
     renderAll(true);
   }
   $('tabs').addEventListener('click', (e) => { if (e.target.dataset && e.target.dataset.tab) showTab(e.target.dataset.tab); });
@@ -370,9 +401,10 @@ body.embed .msg { max-width: 92%; }
   // ── Chat log ─────────────────────────────────────────────
   const chatRef = { v: '', first: true };
   const meetRef = { v: '', first: true };
-  function renderLog($log, kinds, ref) {
-    const entries = hq.log.filter((e) => kinds.includes(e.kind));
-    const key = entries.length + ':' + (entries.length ? entries[entries.length - 1].id : 0);
+  const dmRef = { v: '', first: true };
+  function renderLog($log, kinds, ref, staffId) {
+    const entries = hq.log.filter((e) => kinds.includes(e.kind) && (staffId === undefined || e.staffId === staffId));
+    const key = (staffId || '') + ':' + entries.length + ':' + (entries.length ? entries[entries.length - 1].id : 0);
     if (key === ref.v) return;
     ref.v = key;
     const atBottom = $log.scrollHeight - $log.scrollTop - $log.clientHeight < 60;
@@ -395,6 +427,38 @@ body.embed .msg { max-width: 92%; }
     $('chatText').value = '';
     try { await call('/api/aioffice/chat', 'POST', { text }); poll(); }
     catch (err) { toast(err.message, true); $('chatText').value = text; }
+  });
+
+  // ── Private chat ─────────────────────────────────────────
+  function renderDm() {
+    const chatters = hq.staff.filter((m) => m.hasKey && m.agentId !== null);
+    if (dmAgent !== null) {
+      const hit = hq.staff.find((m) => m.agentId === dmAgent);
+      dmAgent = null;
+      if (hit) dmStaff = hit.id;
+      else { showTab('chat'); return; } // not a chat AI: the group chat
+    }
+    if (!chatters.some((m) => m.id === dmStaff)) dmStaff = chatters[0] ? chatters[0].id : '';
+    const who = $('dmWho');
+    const key = JSON.stringify(chatters.map((m) => [m.id, m.name])) + dmStaff;
+    if (who.dataset.key !== key && document.activeElement !== who) {
+      who.dataset.key = key;
+      who.replaceChildren(...chatters.map((m) => el('option', { value: m.id, selected: m.id === dmStaff }, m.name)));
+    }
+    const member = chatters.find((m) => m.id === dmStaff);
+    $('dmBusy').textContent = member && member.dmBusy ? `${member.name} skriver…` : '';
+    $('dmText').placeholder = member ? `Skriv privat till ${member.name}…` : 'Anställ en chatt-AI under Personal först';
+    if (member) renderLog($('dmLog'), ['dm'], dmRef, member.id);
+    else $('dmLog').replaceChildren(el('div', { class: 'msg system' }, 'Ingen chatt-AI att prata med än.'));
+  }
+  $('dmWho').addEventListener('change', () => openDm($('dmWho').value));
+  $('dmForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const text = $('dmText').value.trim();
+    if (!text || !dmStaff) return;
+    $('dmText').value = '';
+    try { await call(`/api/aioffice/dm/${dmStaff}`, 'POST', { text }); poll(); }
+    catch (err) { toast(err.message, true); $('dmText').value = text; }
   });
 
   // ── Meeting ──────────────────────────────────────────────
@@ -787,6 +851,7 @@ body.embed .msg { max-width: 92%; }
           },
         }, 'Spara namn'),
         el('span', { class: 'meta' }, member ? `Chatt-AI · ${member.service} · ${member.model}${member.role ? ' · ' + member.role : ''}` : a.name),
+        member && member.hasKey ? el('button', { type: 'button', class: 'primary', onclick: () => openDm(member.id) }, 'Chatta') : null,
         member ? el('button', { type: 'button', onclick: () => testStaff(member) }, 'Testa') : null,
         member ? el('button', {
           type: 'button',
@@ -959,6 +1024,7 @@ body.embed .msg { max-width: 92%; }
   function renderAll(force) {
     renderSettings();
     if (tab === 'chat') renderLog($('chatLog'), ['chat', 'system'], chatRef);
+    if (tab === 'dm') renderDm();
     if (tab === 'meet') { renderMeeting(); renderLog($('meetLog'), ['meeting'], meetRef); }
     if (tab === 'board') { renderProjects(); renderBoard(force); renderOrg(); }
     if (tab === 'staff') { renderPeople(); renderServices(); renderHire(); }

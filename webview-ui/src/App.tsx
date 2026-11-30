@@ -406,6 +406,9 @@ function App() {
       if (terminalAgentIds.includes(terminalId)) {
         revealTerminal(terminalId);
         if (isMobile) showMobileTerminal();
+      } else if (isBrowserRuntime && focusId >= 0) {
+        // AI Office: a chat AI has no terminal — its private chat in HQ.
+        openHq(`dm-${focusId}`, false);
       }
     },
     [terminalAgentIds, isMobile, revealTerminal, showMobileTerminal],
@@ -425,11 +428,11 @@ function App() {
       }
       transport.send({ type: 'focusAgent', id: agentId });
       getOfficeState().selectAndFollow(agentId);
-      // AI Office: an agent without a terminal (a chat AI) talks in the HQ
-      // group chat — show that, not the last terminal that happened to be open.
+      // AI Office: an agent without a terminal (a chat AI) gets its private
+      // chat in HQ — not the last terminal that happened to be open.
       if (isBrowserRuntime) {
         closeTerminalDrawer();
-        openHq('chat', false);
+        openHq(`dm-${agentId}`, false);
       }
     },
     [terminalAgentIds, selectTerminal, closeTerminalDrawer],

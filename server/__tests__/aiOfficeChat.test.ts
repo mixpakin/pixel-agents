@@ -20,3 +20,22 @@ describe('AI Office chat', () => {
     expect(stripThinking('<think>lång tanke</think>Hej VD!')).toBe('Hej VD!');
   });
 });
+
+describe('AI Office API keys and errors', () => {
+  it('cleans what pasting brings along', async () => {
+    const { cleanApiKey } = await import('../src/aiOffice/llm.js');
+    expect(cleanApiKey(' "Bearer AIzaSy ABC\n" ')).toBe('AIzaSyABC');
+  });
+
+  it('names a key that is wrong for its service', async () => {
+    const { apiKeyProblem } = await import('../src/aiOffice/llm.js');
+    const gemini = 'https://generativelanguage.googleapis.com/v1beta/openai';
+    expect(apiKeyProblem(gemini, 'nvapi-x')).toMatch(/NVIDIA-nyckel/);
+    expect(apiKeyProblem(gemini, 'AIzaX')).toBeUndefined();
+  });
+
+  it("reads Gemini's list-shaped error body", async () => {
+    const { errorDetail } = await import('../src/aiOffice/llm.js');
+    expect(errorDetail('[{"error":{"code":503,"message":"high demand"}}]')).toBe('high demand');
+  });
+});

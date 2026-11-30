@@ -58,7 +58,8 @@ export interface ChatEntry {
   from: string;
   staffId?: string;
   text: string;
-  kind: 'chat' | 'meeting' | 'system';
+  /** 'dm' = a private chat between the VD and one employee (staffId). */
+  kind: 'chat' | 'meeting' | 'system' | 'dm';
 }
 
 export interface MeetingIdea {
@@ -73,7 +74,7 @@ export interface MeetingState {
 }
 
 const FILE = 'ai-office-chat.json';
-const MAX_LOG = 300;
+const MAX_LOG = 600;
 /** Transcript lines an employee is shown. */
 const CONTEXT_LINES = 30;
 /** How long a reply stays above the head. */
@@ -136,6 +137,8 @@ export class AiOfficeChat {
   private running: { kind: 'chat' | 'meeting'; calls: number; abort: AbortController } | null =
     null;
   private bubbleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Private chats waiting on an answer, by staff id. */
+  private dms = new Map<string, AbortController>();
 
   constructor(
     private readonly roster: StaffRoster,
@@ -276,6 +279,7 @@ export class AiOfficeChat {
     messages: ChatMessage[],
     run: { calls: number; abort: AbortController },
     maxTokens = 400,
+    errorIn: { kind: ChatEntry['kind']; staffId?: string } = { kind: 'system' },
   ): Promise<string | null> {
     if (run.calls >= this.settings.maxCalls) return null;
     const target = targetFor(member);
@@ -290,7 +294,12 @@ export class AiOfficeChat {
     } catch (err) {
       this.quiet(member);
       if (run.abort.signal.aborted) return null;
-      this.add('System', `${member.name} kunde inte svara (${err instanceof Error ? err.message : String(err)}).`, 'system');
+      this.add(
+        'System',
+        `${member.name} kunde inte svara: ${err instanceof Error ? err.message : String(err)}`,
+        errorIn.kind,
+        errorIn.staffId,
+      );
       return null;
     }
   }
@@ -336,6 +345,52 @@ export class AiOfficeChat {
       'system',
     );
     return true;
+  }
+
+  /** True while a private chat with this employee waits on an answer. */
+  dmBusy(staffId: string): boolean {
+    return this.dms.has(staffId);
+  }
+
+  /** The VD writes to one employee alone; the others never see it. */
+  dm(staffId: string, text: string): { ok: boolean; error?: string } {
+    const clean = text.trim().slice(0, 4000);
+    if (!clean) return { ok: false, error: 'tomt meddelande' };
+    const member = this.participants().find((m) => m.id === staffId);
+    if (!member) return { ok: false, error: 'den här AI:n kan inte chatta (saknar nyckel eller sitter inte i kontoret)' };
+    if (this.dms.has(staffId)) return { ok: false, error: `${member.name} svarar redan – vänta lite` };
+    this.add('VD', clean, 'dm', staffId);
+    const abort = new AbortController();
+    this.dms.set(staffId, abort);
+    void (async () => {
+      try {
+        const history = this.log
+          .filter((e) => e.id >= this.memoryFrom && e.kind === 'dm' && e.staffId === staffId && e.from !== 'System')
+          .slice(-CONTEXT_LINES)
+          .map((e): ChatMessage => ({ role: e.from === 'VD' ? 'user' : 'assistant', content: e.text }));
+        const reply = await this.speak(
+          member,
+          [
+            {
+              role: 'system',
+              content: this.systemPrompt(
+                member,
+                [member],
+                'Det här är en privat chatt mellan dig och VD – kollegorna ser den inte. Svara hjälpsamt och så långt som frågan kräver.',
+              ),
+            },
+            ...history,
+          ],
+          { calls: 0, abort },
+          1500,
+          { kind: 'dm', staffId },
+        );
+        if (reply) this.add(member.name, reply, 'dm', member.id);
+      } finally {
+        if (this.dms.get(staffId) === abort) this.dms.delete(staffId);
+      }
+    })();
+    return { ok: true };
   }
 
   /** The VD writes in the group chat. Answers arrive in the log as they come. */
@@ -566,6 +621,8 @@ export class AiOfficeChat {
   /** Stop everyone: abort the run, forget the conversation, interrupt terminals. */
   reset(): void {
     this.running?.abort.abort();
+    for (const a of this.dms.values()) a.abort();
+    this.dms.clear();
     this.running = null;
     for (const member of loadStaff()) this.quiet(member);
     let interrupted = 0;

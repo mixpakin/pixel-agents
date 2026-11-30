@@ -49,6 +49,7 @@ export function registerAiOfficeRoutes(
         return {
           ...m,
           hasKey: targetFor(m) !== null,
+          dmBusy: chat.dmBusy(m.id),
           agentId: agentId ?? null,
           status: agents.find((a) => a.id === agentId)?.status ?? 'away',
         };
@@ -197,6 +198,13 @@ export function registerAiOfficeRoutes(
     if (!privileged(request, reply)) return;
     const text = body(request).text;
     reply.send(chat.post(typeof text === 'string' ? text : ''));
+  });
+
+  app.post<{ Params: { id: string } }>('/api/aioffice/dm/:id', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const text = body(request).text;
+    const result = chat.dm(request.params.id, typeof text === 'string' ? text : '');
+    reply.code(result.ok ? 200 : 400).send(result);
   });
 
   app.post('/api/aioffice/settings', async (request, reply) => {
