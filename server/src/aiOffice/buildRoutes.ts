@@ -160,6 +160,18 @@ export function registerBuildRoutes(
   runner.say('Freebuff', 'Hej chefen! Jag är kontorets byggare. Säg vad du vill ändra – t.ex. "gör kontoret 20x12", "blå tapet", "lägg till två växter" – eller välj i katalogen nedanför.');
   let pending: { actions: BuildAction[]; room: Where; text: string } | null = null;
   let thinking = false;
+  /**
+   * Picking in the office itself: while HQ's build tab is open it says which tool is
+   * up (a heartbeat), and the office turns clicks into an area, a thing, or where
+   * the chosen thing goes. Both sides read the pick from here.
+   */
+  const ui = { tool: '', moving: false, until: 0 };
+  const pick: { area: Rect | null; uid: string | null; seq: number } = { area: null, uid: null, seq: 0 };
+  const pickMode = (): 'area' | 'thing' | 'move' | null => {
+    if (Date.now() > ui.until || !ui.tool) return null;
+    if (ui.tool === 'change') return ui.moving ? 'move' : 'thing';
+    return ui.tool === 'create' ? null : 'area';
+  };
   /** The last search Freebuff answered: the page filters its catalog by it. */
   let lastSearch = '';
   const searchOffers = (q: string) => {
@@ -461,7 +473,45 @@ export function registerBuildRoutes(
       thinking,
       search: lastSearch,
       searchHits: lastSearch ? searchOffers(lastSearch).map((o) => o.id) : [],
+      pick,
+      moving: ui.moving,
     });
+  });
+
+  // HQ's heartbeat: the tool it shows (and whether "Flytta" waits for a spot).
+  app.post('/api/aioffice/build/ui', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const b = body(request);
+    ui.tool = typeof b.tool === 'string' ? b.tool : '';
+    if (typeof b.moving === 'boolean') ui.moving = b.moving;
+    ui.until = b.open === false ? 0 : Date.now() + 3500;
+    reply.send({ ok: true, mode: pickMode() });
+  });
+
+  // A pick, from the office (or HQ's own map): an area, a thing, or where the chosen thing goes.
+  app.post('/api/aioffice/build/pick', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const b = body(request);
+    const a = b.area as Partial<Rect> | null | undefined;
+    if (b.move && typeof b.move === 'object' && pick.uid) {
+      const m = b.move as { col?: unknown; row?: unknown };
+      if (typeof m.col === 'number' && typeof m.row === 'number') {
+        runner.say('VD', 'Flytta hit');
+        run([{ do: 'move', uid: pick.uid, col: m.col, row: m.row }], 'kontoret', 'Flytta');
+        ui.moving = false;
+        pick.seq++;
+      }
+    } else if (typeof b.uid === 'string') {
+      pick.uid = b.uid;
+      pick.area = null;
+      pick.seq++;
+    } else if (a === null || (a && [a.col, a.row, a.w, a.h].every((n) => typeof n === 'number' && Number.isFinite(n)))) {
+      pick.area = a ? (a as Rect) : null;
+      if (a) pick.uid = null;
+      if (b.clearThing) pick.uid = null;
+      pick.seq++;
+    }
+    reply.send({ ok: true, seq: pick.seq });
   });
 
   // The map the VD marks areas on: tile colours, things, where Freebuff works.
@@ -498,7 +548,7 @@ export function registerBuildRoutes(
 
   app.get('/api/aioffice/build/state', async (request, reply) => {
     if (!privileged(request, reply)) return;
-    reply.send({ agentId: builderAgent()?.id ?? null, target: runner.target });
+    reply.send({ agentId: builderAgent()?.id ?? null, target: runner.target, pickMode: pickMode(), pick: { area: pick.area, uid: pick.uid } });
   });
 
   app.post('/api/aioffice/build/say', async (request, reply) => {

@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef } from 'react';
 
 import {
+  AI_OFFICE_PICK_AREA_FILL,
+  AI_OFFICE_PICK_AREA_STROKE,
+  AI_OFFICE_PICK_BANNER_BG,
+  AI_OFFICE_PICK_BANNER_TEXT,
+  AI_OFFICE_PICK_THING_STROKE,
   CAMERA_FOLLOW_LERP,
   CAMERA_FOLLOW_SNAP_THRESHOLD,
   OFFICE_CANVAS_TEST_ID,
@@ -11,6 +16,7 @@ import {
 } from '../../constants.js';
 import { unlockAudio } from '../../notificationSound.js';
 import { transport } from '../../transport/index.js';
+import { buildPick, rectBetween, sendPick } from '../buildPick.js';
 import { furnitureAt } from '../editor/editorActions.js';
 import { buildEditorRenderState } from '../editor/editorRenderState.js';
 import type { EditorState, SelectionButton } from '../editor/editorState.js';
@@ -20,6 +26,8 @@ import type { EditorRenderState, SelectionRenderState } from '../engine/renderer
 import { renderFrame } from '../engine/renderer.js';
 import type { ButtonBounds } from '../engine/selectionButtons.js';
 import { selectionButtonAt as buttonAt } from '../engine/selectionButtons.js';
+import { getCatalogEntry } from '../layout/furnitureCatalog.js';
+import type { OfficeLayout } from '../types.js';
 import { EditTool, TILE_SIZE } from '../types.js';
 import { computeNormalModeCursor } from './officeCanvasCursor.js';
 import { useCanvasTouchGestures } from './useCanvasTouchGestures.js';
@@ -62,6 +70,51 @@ interface OfficeCanvasProps {
   tapSelectsFirst?: boolean;
 }
 
+/** AI Office build mode: the marked area, the chosen thing and a banner saying what a click does. */
+function drawBuildPick(ctx: CanvasRenderingContext2D, layout: OfficeLayout, offsetX: number, offsetY: number, zoom: number): void {
+  if (!buildPick.mode && !buildPick.dragging) return;
+  const t = TILE_SIZE * zoom;
+  const dpr = window.devicePixelRatio || 1;
+  ctx.save();
+  const area = buildPick.dragging ?? (buildPick.mode === 'area' ? buildPick.area : null);
+  if (area) {
+    ctx.fillStyle = AI_OFFICE_PICK_AREA_FILL;
+    ctx.fillRect(offsetX + area.col * t, offsetY + area.row * t, area.w * t, area.h * t);
+    ctx.strokeStyle = AI_OFFICE_PICK_AREA_STROKE;
+    ctx.lineWidth = 2 * dpr;
+    ctx.setLineDash([6 * dpr, 4 * dpr]);
+    ctx.strokeRect(offsetX + area.col * t, offsetY + area.row * t, area.w * t, area.h * t);
+    ctx.setLineDash([]);
+  }
+  const f = buildPick.uid && buildPick.mode !== 'area' ? layout.furniture.find((x) => x.uid === buildPick.uid) : undefined;
+  if (f) {
+    const e = getCatalogEntry(f.type);
+    const w = e?.footprintW ?? 1;
+    const h = e?.footprintH ?? 1;
+    ctx.strokeStyle = AI_OFFICE_PICK_THING_STROKE;
+    ctx.lineWidth = 3 * dpr;
+    ctx.strokeRect(offsetX + f.col * t, offsetY + f.row * t, w * t, h * t);
+  }
+  if (buildPick.mode) {
+    const text =
+      buildPick.mode === 'move'
+        ? 'Bygg: tryck där saken ska stå'
+        : buildPick.mode === 'thing'
+          ? 'Bygg: tryck på en sak för att välja den'
+          : 'Bygg: dra för att markera var – eller tryck på en sak';
+    ctx.font = `${13 * dpr}px 'FS Pixel Sans', sans-serif`;
+    const pad = 8 * dpr;
+    const w = ctx.measureText(text).width + pad * 2;
+    const x = (ctx.canvas.width - w) / 2;
+    ctx.fillStyle = AI_OFFICE_PICK_BANNER_BG;
+    ctx.fillRect(x, 8 * dpr, w, 24 * dpr);
+    ctx.fillStyle = AI_OFFICE_PICK_BANNER_TEXT;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x + pad, 20 * dpr);
+  }
+  ctx.restore();
+}
+
 export function OfficeCanvas({
   officeState,
   onClick,
@@ -86,6 +139,8 @@ export function OfficeCanvas({
   const offsetRef = useRef({ x: 0, y: 0 });
   // Middle-mouse pan state (imperative, no re-renders)
   const isPanningRef = useRef(false);
+  /** AI Office build mode: where an area drag started. */
+  const pickFromRef = useRef<{ col: number; row: number } | null>(null);
   const panStartRef = useRef({ mouseX: 0, mouseY: 0, panX: 0, panY: 0 });
   // Delete/rotate button bounds (updated each frame by renderer)
   const deleteButtonBoundsRef = useRef<ButtonBounds | null>(null);
@@ -210,6 +265,7 @@ export function OfficeCanvas({
           officeState.pets,
         );
         offsetRef.current = { x: offsetX, y: offsetY };
+        if (!isEditMode) drawBuildPick(ctx, layout, offsetX, offsetY, zoom);
 
         // Store delete/rotate button bounds for hit-testing
         deleteButtonBoundsRef.current = editorRender?.deleteButtonBounds ?? null;
@@ -299,6 +355,21 @@ export function OfficeCanvas({
     [],
   );
 
+  /** A finished pick: one tile on a thing chooses the thing, else it is an area. */
+  const pickArea = useCallback(
+    (r: { col: number; row: number; w: number; h: number }) => {
+      if (r.w === 1 && r.h === 1) {
+        const f = furnitureAt(officeState.getLayout(), r.col, r.row);
+        if (f) {
+          sendPick({ uid: f.uid });
+          return;
+        }
+      }
+      if (buildPick.mode === 'area') sendPick({ area: r });
+    },
+    [officeState],
+  );
+
   const handleMouseMove = useCallback(
     (e: React.MouseEvent) => {
       // Handle middle-mouse panning
@@ -307,6 +378,17 @@ export function OfficeCanvas({
         const dx = (e.clientX - panStartRef.current.mouseX) * dpr;
         const dy = (e.clientY - panStartRef.current.mouseY) * dpr;
         panRef.current = clampPan(panStartRef.current.panX + dx, panStartRef.current.panY + dy);
+        return;
+      }
+      // AI Office build mode: dragging out an area.
+      if (pickFromRef.current) {
+        const tile = screenToTile(e.clientX, e.clientY);
+        if (tile) buildPick.dragging = rectBetween(pickFromRef.current, tile);
+        return;
+      }
+      if (!isEditMode && buildPick.mode) {
+        const canvas = canvasRef.current;
+        if (canvas) canvas.style.cursor = 'crosshair';
         return;
       }
 
@@ -464,6 +546,19 @@ export function OfficeCanvas({
         return;
       }
 
+      // AI Office build mode: a click picks (an area, a thing, or where the thing goes).
+      if (!isEditMode && buildPick.mode && e.button === 0) {
+        const tile = screenToTile(e.clientX, e.clientY);
+        if (!tile) return;
+        if (buildPick.mode === 'move') {
+          sendPick({ move: tile });
+          return;
+        }
+        pickFromRef.current = tile;
+        buildPick.dragging = rectBetween(tile, tile);
+        return;
+      }
+
       // Right-click in edit mode for erasing
       if (e.button === 2 && isEditMode) {
         const tile = screenToTile(e.clientX, e.clientY);
@@ -544,6 +639,13 @@ export function OfficeCanvas({
 
   const handleMouseUp = useCallback(
     (e: React.MouseEvent) => {
+      if (pickFromRef.current) {
+        const r = buildPick.dragging;
+        pickFromRef.current = null;
+        buildPick.dragging = null;
+        if (r) pickArea(r);
+        return;
+      }
       if (e.button === 1) {
         isPanningRef.current = false;
         const canvas = canvasRef.current;
@@ -609,6 +711,7 @@ export function OfficeCanvas({
       onDeleteSelected,
       screenToWorld,
       selectionButtonAt,
+      pickArea,
     ],
   );
 
@@ -616,6 +719,13 @@ export function OfficeCanvas({
   // character / pet / seat interaction.
   const performTap = useCallback(
     (clientX: number, clientY: number) => {
+      if (buildPick.mode) {
+        const tile = screenToTile(clientX, clientY);
+        if (!tile) return;
+        if (buildPick.mode === 'move') sendPick({ move: tile });
+        else pickArea(rectBetween(tile, tile));
+        return;
+      }
       const pos = screenToWorld(clientX, clientY);
       if (!pos) return;
 
@@ -696,12 +806,13 @@ export function OfficeCanvas({
         officeState.cameraFollowId = null;
       }
     },
-    [officeState, onClick, screenToWorld, screenToTile, tapSelectsFirst],
+    [officeState, onClick, screenToWorld, screenToTile, tapSelectsFirst, pickArea],
   );
 
   const handleClick = useCallback(
     (e: React.MouseEvent) => {
       if (isEditMode) return; // handled by mouseDown/mouseUp
+      if (buildPick.mode) return; // build mode: handled by mouseDown/mouseUp
       performTap(e.clientX, e.clientY);
     },
     [isEditMode, performTap],

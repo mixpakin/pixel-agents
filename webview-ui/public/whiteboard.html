@@ -168,6 +168,7 @@ button.big { font-size: 16px; padding: 10px 14px; }
 .catalog.small { grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); }
 .catalog.small .item { min-height: 96px; }
 .sel-head img { width: 48px; height: 48px; object-fit: contain; image-rendering: pixelated; }
+body.embed #bMap.hidden-map { display: none; }
 .maphead { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 #bMap { max-width: 100%; image-rendering: pixelated; background: #0b0b12; border: 2px solid var(--border); cursor: crosshair; touch-action: none; display: block; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -203,7 +204,7 @@ button.big { font-size: 16px; padding: 10px 14px; }
     <div class="bhelp">
       <b>Så bygger du:</b>
       <span>① Välj vad du vill göra</span>
-      <span>② Tryck på en bild – eller på kartan</span>
+      <span>② Tryck på en bild – eller dra/tryck direkt i kontoret</span>
       <span>③ Freebuff bygger. Inte nöjd? Tryck <b>↶ Ångra</b></span>
     </div>
     <div class="row">
@@ -242,7 +243,7 @@ button.big { font-size: 16px; padding: 10px 14px; }
           <div class="catalog" id="bCatalog"></div>
         </div>
         <div class="panel" id="bPanel-change">
-          <div class="tip" id="bSelInfo">Tryck på en sak på kartan för att välja den.</div>
+          <div class="tip" id="bSelInfo">Tryck på en sak i kontoret för att välja den.</div>
           <div id="bSelBox" style="display:none">
             <div class="row sel-head"><img id="bSelImg" alt=""><b id="bSelName"></b></div>
             <div class="row">
@@ -296,6 +297,7 @@ button.big { font-size: 16px; padding: 10px 14px; }
         </div>
         <div class="maphead">
           <b>Kartan</b>
+          <button type="button" id="bMapToggle">Visa kartan</button>
           <span class="hint" id="bAreaInfo">Dra en ruta för att välja var.</span>
           <button type="button" id="bAreaClear" style="display:none">Ta bort markeringen</button>
         </div>
@@ -1645,6 +1647,30 @@ button.big { font-size: 16px; padding: 10px 14px; }
   let selected = null;           // uid of the thing chosen on the map
   let moving = false;            // the next map tap is where the selected thing goes
   const mapImgs = new Map();
+  let pickSeq = -1;              // the last pick (office or this page) taken in
+  /** Tell the office which tool is up, so clicks in the office pick for it. */
+  function sendUi() {
+    if (tab !== 'build') return;
+    call('/api/aioffice/build/ui', 'POST', { tool: buildTool, moving }).catch(() => {});
+  }
+  /** Share a pick made on this page's map with the office. */
+  function postPick(p) {
+    call('/api/aioffice/build/pick', 'POST', p).then((r) => { if (r && typeof r.seq === 'number') pickSeq = r.seq; }).catch(() => {});
+  }
+  /** Take in a pick made in the office. */
+  function applyPick() {
+    const p = build && build.pick;
+    if (!p || p.seq === pickSeq) return;
+    pickSeq = p.seq;
+    if (p.uid && p.uid !== selected) {
+      if (buildTool !== 'change') setTool('change', true);
+      selected = p.uid;
+    }
+    const same = JSON.stringify(p.area) === JSON.stringify(buildArea);
+    if (!same && (p.area || buildTool !== 'change')) setArea(p.area, true);
+    renderSelection();
+    drawMap();
+  }
   const imgUrl = (u) => (u.startsWith('/api/') ? api(u) : u);
   const buildRef = { v: '', first: true };
   async function loadBuild() {
@@ -1655,7 +1681,7 @@ button.big { font-size: 16px; padding: 10px 14px; }
     try { localStorage.setItem('aioffice-build-room', id); } catch {}
     buildKeys.room = '';
   }
-  function setTool(t) {
+  function setTool(t, quiet) {
     buildTool = t;
     try { localStorage.setItem('aioffice-build-tool', t); } catch {}
     for (const b of document.querySelectorAll('#bTools button')) b.classList.toggle('on', b.dataset.tool === t);
@@ -1663,8 +1689,9 @@ button.big { font-size: 16px; padding: 10px 14px; }
     moving = false;
     if (t !== 'change') selected = null;
     renderSelection();
-    $('bAreaInfo').textContent = t === 'change' ? 'Tryck på en sak för att välja den.' : (buildArea ? areaText() : 'Dra en ruta för att välja var (valfritt).');
+    $('bAreaInfo').textContent = t === 'change' ? 'Tryck på en sak – i kontoret eller här – för att välja den.' : (buildArea ? areaText() : 'Dra en ruta i kontoret (eller här) för att välja var. Valfritt.');
     drawMap();
+    if (!quiet) sendUi();
   }
   $('bTools').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b && b.dataset.tool) setTool(b.dataset.tool); });
   async function buildSend(path, payload) {
@@ -1744,6 +1771,8 @@ button.big { font-size: 16px; padding: 10px 14px; }
       seenSearch = build.search;
       if (!editing($('bPanel-things'))) { $('bSearch').value = build.search; setTool('things'); }
     }
+    if (moving && build.moving === false && build.pick && build.pick.seq !== pickSeq) moving = false;
+    applyPick();
     renderCatalog();
     renderSelection();
   }
@@ -1792,15 +1821,15 @@ button.big { font-size: 16px; padding: 10px 14px; }
     if (selected && buildMap && !f) selected = null;
     $('bSelBox').style.display = f ? '' : 'none';
     $('bSelInfo').textContent = f
-      ? (moving ? `Tryck på kartan där ${f.label.toLowerCase()} ska stå.` : 'Vad ska hända med den?')
-      : 'Tryck på en sak på kartan för att välja den.';
+      ? (moving ? `Tryck i kontoret (eller på kartan) där ${f.label.toLowerCase()} ska stå.` : 'Vad ska hända med den?')
+      : 'Tryck på en sak i kontoret (eller på kartan) för att välja den.';
     if (f) {
       if ($('bSelImg').dataset.src !== f.img) { $('bSelImg').dataset.src = f.img; $('bSelImg').src = imgUrl(f.img); }
       $('bSelName').textContent = f.label;
       $('bSelMove').classList.toggle('primary', moving);
     }
   }
-  $('bSelMove').addEventListener('click', () => { moving = !moving; renderSelection(); });
+  $('bSelMove').addEventListener('click', () => { moving = !moving; renderSelection(); sendUi(); });
   $('bSelRotate').addEventListener('click', () => selected && buildDo({ do: 'rotate', uid: selected }, null));
   $('bSelDelete').addEventListener('click', () => { if (selected) { buildDo({ do: 'delete', uid: selected }, null); selected = null; renderSelection(); } });
   $('bSelCreate').addEventListener('submit', (e) => {
@@ -1879,9 +1908,10 @@ button.big { font-size: 16px; padding: 10px 14px; }
   $('bMap').addEventListener('pointerdown', (e) => {
     const p = tileAt(e);
     if (buildTool === 'change') {
-      if (moving && selected) { buildDo({ do: 'move', uid: selected, col: p.col, row: p.row }, null); moving = false; renderSelection(); return; }
+      if (moving && selected) { buildDo({ do: 'move', uid: selected, col: p.col, row: p.row }, null); moving = false; renderSelection(); sendUi(); return; }
       const f = thingAt(p);
       selected = f ? f.uid : null;
+      if (f) postPick({ uid: f.uid });
       renderSelection(); drawMap();
       return;
     }
@@ -1892,20 +1922,31 @@ button.big { font-size: 16px; padding: 10px 14px; }
     if (!dragFrom) return;
     // A tap on a thing (no drag) picks it: "Ändra en sak".
     const tap = dragArea && dragArea.w === 1 && dragArea.h === 1 ? thingAt(dragFrom) : null;
-    if (tap && !buildArea) { setTool('change'); selected = tap.uid; renderSelection(); }
+    if (tap && !buildArea) { setTool('change'); selected = tap.uid; renderSelection(); postPick({ uid: tap.uid }); }
     else setArea(dragArea);
     dragFrom = null; dragArea = null; drawMap();
   });
-  const areaText = () => `Markerat: ${buildArea.w} × ${buildArea.h} rutor – det du väljer hamnar här.`;
-  function setArea(a) {
+  const areaText = () => `Markerat: ${buildArea.w} × ${buildArea.h} rutor – det du väljer hamnar där.`;
+  function setArea(a, fromOffice) {
     buildArea = a;
-    $('bAreaInfo').textContent = a ? areaText() : 'Dra en ruta för att välja var (valfritt).';
+    if (!fromOffice) postPick({ area: a || null });
+    $('bAreaInfo').textContent = a ? areaText() : 'Dra en ruta i kontoret (eller här) för att välja var. Valfritt.';
     $('bAreaInfo').classList.toggle('area-on', !!a);
     $('bAreaClear').style.display = a ? '' : 'none';
     $('bAreaRoom').disabled = !a; $('bAreaWipe').disabled = !a;
     drawMap();
   }
   $('bAreaClear').addEventListener('click', () => setArea(null));
+  // Beside the office (the side panel) you mark in the office itself: the map is a fallback.
+  const embedded = document.body.classList.contains('embed');
+  if (embedded) $('bMap').classList.add('hidden-map');
+  $('bMapToggle').style.display = embedded ? '' : 'none';
+  $('bMapToggle').addEventListener('click', () => {
+    const hide = $('bMap').classList.toggle('hidden-map');
+    $('bMapToggle').textContent = hide ? 'Visa kartan' : 'Dölj kartan';
+    drawMap();
+  });
+  window.addEventListener('pagehide', () => { if (tab === 'build') call('/api/aioffice/build/ui', 'POST', { open: false }).catch(() => {}); });
   $('bAreaRoom').addEventListener('click', () => buildDo({ do: 'buildroom' }));
   $('bAreaWipe').addEventListener('click', () => buildDo({ do: 'clear' }));
   window.addEventListener('resize', () => { if (tab === 'build') drawMap(); });
@@ -1930,7 +1971,7 @@ button.big { font-size: 16px; padding: 10px 14px; }
   $('bUndo').addEventListener('click', () => buildSend('/api/aioffice/build/undo', {}));
   $('bYes').addEventListener('click', () => buildSend('/api/aioffice/build/confirm', {}));
   $('bNo').addEventListener('click', () => buildSend('/api/aioffice/build/cancel', {}));
-  setInterval(async () => { if (tab === 'build') { await Promise.all([loadBuild(), loadMap()]); renderBuild(); drawMap(); } }, 1000);
+  setInterval(async () => { if (tab === 'build') { await Promise.all([loadBuild(), loadMap()]); renderBuild(); drawMap(); sendUi(); } }, 1000);
 
   // ── Render + poll ────────────────────────────────────────
   function renderAll(force) {
