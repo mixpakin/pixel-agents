@@ -3,6 +3,8 @@ import { ContextBar } from '../office/ContextBar.js';
 import { contextLeft, useAgentContextUsed } from '../office/contextGauge.js';
 import type { CardVariant, CloseMode } from './cardBar.js';
 import { CharacterMugShot } from './CharacterMugShot.js';
+import { isBrowserRuntime } from '../runtime.js';
+import { serverToken } from '../transport/serverToken.js';
 import { STATUS_DOT } from './statusDot.js';
 import { Button } from './ui/Button.js';
 import { PixelIcon } from './ui/PixelIcon.js';
@@ -32,6 +34,23 @@ const CLOSE_MODE: Record<CloseMode, string> = {
   hover: 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity',
   hidden: 'invisible',
 };
+
+/** AI Office: give an agent a name, drawn above its head in the office
+ *  (server: POST /api/aioffice/rename sets its agentName). */
+async function renameAgent(agentId: number, token: string): Promise<void> {
+  const name = window.prompt('Namn på den anställda (syns över huvudet):');
+  if (name === null || !name.trim()) return;
+  try {
+    const res = await fetch(`/api/aioffice/rename?token=${encodeURIComponent(token)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agentId, name: name.trim() }),
+    });
+    if (!res.ok) window.alert('Kunde inte byta namn.');
+  } catch {
+    window.alert('Kunde inte byta namn.');
+  }
+}
 
 interface AgentCardProps {
   agentId: number;
@@ -90,6 +109,20 @@ export function AgentCard({
               its centre lines up with the status dot's. */}
           <PixelIcon name="close" className="translate-x-1" />
         </Button>
+        {isBrowserRuntime && serverToken !== null && (
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (serverToken !== null) void renameAgent(agentId, serverToken);
+            }}
+            title="Byt namn"
+            aria-label="Byt namn"
+          >
+            <PixelIcon name="pencil" scale={1} />
+          </Button>
+        )}
         {/* Lifted clear of the context bar along the card's foot; with no
             status it keeps its place, invisible. */}
         <span
