@@ -570,7 +570,7 @@ body.embed #bMap.hidden-map { display: none; }
     { id: 'done', title: 'Klart' },
   ];
   const token = new URLSearchParams(location.search).get('token') || '';
-  const api = (p) => `${p}?token=${encodeURIComponent(token)}`;
+  const api = (p) => `${p}${p.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`;
   const $ = (id) => document.getElementById(id);
   $('back').href = `/?token=${encodeURIComponent(token)}`;
   // Inside the office's side panel: no way "back", and a tighter page.
