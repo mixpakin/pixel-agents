@@ -21,6 +21,8 @@ import type { Job } from './jobs.js';
 import { BRIEF_FILE, JobTracker, knownProject, readBrief, writeBrief } from './jobs.js';
 import { chatCompletion, cleanApiKey, LLM_SERVICES, serviceById } from './llm.js';
 import { loadOrg, parseLevels, saveOrgLevels, subordinatesOf } from './org.js';
+import { codersIn, coderOf, hireCoder } from './coders.js';
+import type { HookProvider } from '../../../core/src/provider.js';
 import { cleanName, cleanRole, limitOf, loadStaff, StaffRoster, targetFor, usageOf } from './staff.js';
 import { usageLimitsMessage } from '../usageLimits.js';
 
@@ -43,12 +45,46 @@ export function registerAiOfficeRoutes(
     privileged: Guard;
     /** Whether a preview URL's token (and the request's Host) grants access. */
     previewAllowed?: (token: string, host: string | undefined) => boolean;
+    /** To start a coder in a project's folder (Claude needs its provider). */
+    claudeProvider?: HookProvider;
+    bypassPermissions?: () => boolean;
   },
 ): void {
   const { store, runtime, ptyManager, privileged } = deps;
   const roster = new StaffRoster(store, runtime, ptyManager);
   roster.seatAll();
   const chat = new AiOfficeChat(roster, runtime, store, ptyManager);
+  /**
+   * A coder working in the project's own folder: the one asked for when it
+   * already sits there, else one of the same AI that does, else a new one
+   * started there (named "<Namn>-<projekt>"). A coder only reliably writes in
+   * the folder its terminal runs in — Freebuff wrote Snake into Farm.
+   */
+  const placeCoder = async (
+    project: string,
+    coder: { agentId: number; name: string },
+  ): Promise<{ agentId: number; name: string }> => {
+    const saved = coderOf(coder.agentId);
+    if (!saved || path.resolve(saved.directoryPath).toLowerCase() === path.resolve(project).toLowerCase()) return coder;
+    const live = (id: number) => !!store.get(id) && !!ptyManager?.get(id) && !ptyManager.get(id)!.hasExited;
+    const existing = codersIn(saved.ai, project).find(live);
+    if (existing !== undefined) return { agentId: existing, name: store.get(existing)?.agentName ?? coder.name };
+    if (!ptyManager || !deps.claudeProvider) return coder;
+    const projectName = listDirectories([]).find((d) => d.path === project)?.name ?? path.basename(project);
+    const name = `${coder.name.split('-')[0]}-${projectName}`.slice(0, 40);
+    const id = hireCoder(
+      { store, runtime, ptyManager, claudeProvider: deps.claudeProvider, bypassPermissions: deps.bypassPermissions?.() ?? false },
+      saved.ai,
+      project,
+      name,
+    );
+    if (id === null) return coder;
+    chat.projectNote(project, 'System', `${name} startar i projektmappen (${coder.name} jobbar i en annan mapp)…`);
+    // A fresh CLI needs a moment before it takes input.
+    await new Promise((r) => setTimeout(r, saved.ai === 'claude' ? 8000 : 12000));
+    return { agentId: id, name };
+  };
+
   const coderName = (agentId: number) => store.get(agentId)?.agentName || `Kodare #${agentId}`;
   // A coder's finished job is reported in its project's chat.
   const jobs = new JobTracker(store, ptyManager, (job) => {
@@ -71,6 +107,7 @@ export function registerAiOfficeRoutes(
     note: (project, from, text) => chat.projectNote(project, from, text),
     ask: (staffId, system, user) => chat.ask(staffId, system, user),
     review: (job, staffId) => reviewJob(job, staffId),
+    place: (project, coder) => placeCoder(project, coder),
     team: (project) => {
       const crew = officeCrew();
       const chosen = new Set(projectMembers(project, crew.map((c) => c.name)).map((n) => n.toLowerCase()));
@@ -303,7 +340,8 @@ export function registerAiOfficeRoutes(
     const toCoders = targets.filter((c) => c.kind === 'coder');
     const result = chat.projectSay(dir, projectName, text, answerers, readBrief(dir));
     const clean = text.replace(/@([\p{L}\p{N}_-]+)\s*:?/gu, '').trim() || text;
-    for (const coder of toCoders) {
+    for (const asked of toCoders) {
+      const coder = { ...asked, ...(await placeCoder(dir, asked)) };
       const sent = await jobs.send({
         taskId: `pc-${Date.now().toString(36)}-${coder.agentId}`,
         agentId: coder.agentId,
@@ -345,7 +383,8 @@ export function registerAiOfficeRoutes(
     const crew = officeCrew().filter((c) => c.kind === 'coder');
     const chosen = new Set(projectMembers(dir, crew.map((c) => c.name)).map((n) => n.toLowerCase()));
     const picked = crew.filter((c) => chosen.has(c.name.toLowerCase()));
-    const coders = (picked.length ? picked : crew).map((c) => ({ agentId: c.agentId, name: c.name }));
+    const coders: Array<{ agentId: number; name: string }> = [];
+    for (const c of picked.length ? picked : crew) coders.push(await placeCoder(dir, { agentId: c.agentId, name: c.name }));
     chat.projectNote(dir, 'VD', `Fråga till alla kodare: ${text}`);
     const result = await discussions.start(dir, text, coders, chat.settings.coderRounds);
     if (!result.ok) chat.projectNote(dir, 'System', `Kunde inte starta: ${result.error}`);

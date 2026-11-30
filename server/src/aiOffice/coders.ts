@@ -166,3 +166,45 @@ export function relaunchCoders(deps: Deps): number {
   save(kept);
   return started;
 }
+
+/** The saved record of an office coder (its AI and its folder). */
+export function coderOf(agentId: number): SavedCoder | undefined {
+  const key = keyByAgent.get(agentId);
+  return key ? load().find((c) => c.key === key) : undefined;
+}
+
+/** The office's coders of one AI working in one folder (agent ids). */
+export function codersIn(ai: CoderAi, directoryPath: string): number[] {
+  const want = path.resolve(directoryPath).toLowerCase();
+  const out: number[] = [];
+  for (const [agentId, key] of keyByAgent) {
+    const c = load().find((x) => x.key === key);
+    if (c && c.ai === ai && path.resolve(c.directoryPath).toLowerCase() === want) out.push(agentId);
+  }
+  return out;
+}
+
+/** Start a coder in a folder and remember it (as the hire endpoint does). */
+export function hireCoder(
+  deps: Omit<Deps, 'bypassPermissions'> & { bypassPermissions: boolean },
+  ai: CoderAi,
+  directoryPath: string,
+  name?: string,
+): number | null {
+  const { store, runtime, ptyManager } = deps;
+  const agentId =
+    ai === 'claude'
+      ? launchStandaloneAgent(
+          { store, runtime, ptyManager, provider: deps.claudeProvider },
+          { directoryPath, bypassPermissions: deps.bypassPermissions, model: CLAUDE_PRO_MODEL },
+        )
+      : launchCliAgent({ store, runtime, ptyManager }, ai, { directoryPath });
+  if (agentId === null) return null;
+  const agent = store.get(agentId);
+  if (agent && name) {
+    agent.agentName = name;
+    store.broadcast({ type: 'agentTeamInfo', id: agentId, agentName: name });
+  }
+  rememberCoder(store, agentId, ai, directoryPath);
+  return agentId;
+}

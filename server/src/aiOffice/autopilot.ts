@@ -55,6 +55,8 @@ export interface AutopilotDeps {
   team: (project: string) => { chatAis: Array<{ id: string; name: string }>; coders: Crew[] };
   /** A chat AI reviews a finished job: its text ends "Bedömning: …". */
   review: (job: Job, staffId: string) => Promise<{ text?: string; error?: string }>;
+  /** The coder (or a new one of the same AI) working in the project's own folder. */
+  place: (project: string, coder: Crew) => Promise<Crew>;
 }
 
 const FILE = 'ai-office-autopilot.json';
@@ -261,7 +263,8 @@ export class Autopilot {
     this.checkDone(state);
   }
 
-  private async sendPart(state: AutopilotState, part: PlanPart, coder: Crew, fixFrom?: string): Promise<void> {
+  private async sendPart(state: AutopilotState, part: PlanPart, asked: Crew, fixFrom?: string): Promise<void> {
+    const coder = await this.deps.place(state.project, asked);
     const n = state.parts.length;
     const text = fixFrom
       ? `Autopilot – rätta del ${part.id}/${n} "${part.title}". Granskaren säger: ${fixFrom.slice(0, 1500)} — Rätta det som behövs, bara i den här delen.`

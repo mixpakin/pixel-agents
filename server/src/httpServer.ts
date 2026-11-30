@@ -279,6 +279,9 @@ function registerWhiteboardRoutes(
           options.token,
           allowedHostnames,
         ) === 'privileged',
+      claudeProvider,
+      bypassPermissions: () =>
+        options.store.getAdapter()?.getSetting<boolean>('pixel-agents.bypassPermissions', false) === true,
     });
   }
 
