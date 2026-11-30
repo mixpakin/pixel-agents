@@ -480,7 +480,7 @@ export class AiOfficeChat {
                   `Ni är i projektchatten för projektet "${projectName}". Där syns VD:s meddelanden och kodarnas rapporter (vad som är gjort). ` +
                     'Ni är ett team: kom med idéer och förbättringar, bygg vidare på varandra och säg ifrån när något är en dålig idé. Kort och konkret. ' +
                     (round > 0 ? 'Det här är en ny runda: reagera på vad kollegorna just sa – håll med, bygg vidare eller ifrågasätt. ' : '') +
-                    'När ni är överens om vad som ska byggas: säg till VD att trycka "Chefen planerar & bygger". ' +
+                    'När ni är överens om vad som ska byggas: säg till VD att trycka "📝 Kod-prompt" (en liten uppgift till en kodare) eller "🚀 Bygg" (större, i flera delar med autopiloten). Skriv bara kodarnas namn utan projektändelse, t.ex. @Copilot, inte @Copilot-stardew. ' +
                     'Svara konkret om projektet. Vill du att en kodare ska göra något: föreslå det för VD, som skickar det med @Namn (använd kodarnas namn exakt som de står i chatten). ' +
                     'UPPREPA INTE DIG SJÄLV: har du redan sagt något, säg det inte igen och räkna aldrig hur många gånger något sagts. Frågar VD igen eller säger emot: ta det på allvar och svara på ett nytt sätt – förklara, föreslå något annat eller fråga vad VD menar. VD bestämmer, inte ni. ' +
                     'Var ärlig om vad ni inte vet (ni ser inte filerna på datorn, bara chatten och kodarnas rapporter) – säg det en gång och gissa inte. ' +
