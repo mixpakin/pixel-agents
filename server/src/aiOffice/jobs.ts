@@ -75,6 +75,12 @@ const NEVER_STARTED_MS = 120_000;
  */
 const APPROVAL_PROMPT =
   /allow (path|directory|file|url|tool) access|allow this (action|command|tool)|do you want to (proceed|run|allow|make|create|edit|trust)|do you trust the files|approve (this|the)|\(y\/n\)|\[y\/n\]|yes, and don'?t ask|this action may (read|write)/i;
+/**
+ * A CLI still at a start-up question (Claude's Bypass Permissions warning, a
+ * folder-trust question). A task typed into it answers the menu: its Enter
+ * picked "No, exit" and the coder quit. The task waits until a person answers.
+ */
+const STARTUP_GATE = /bypass permissions mode|yes, i accept|do you trust the files|trust this folder/i;
 const SUMMARY_CHARS = 1500;
 const DIFF_CHARS = 20000;
 export const BRIEF_FILE = 'PROJEKT.md';
@@ -309,6 +315,25 @@ export class JobTracker {
   /** Snapshot the project, then type the task into the coder's terminal and make sure it was submitted. */
   private async deliver(job: Job): Promise<void> {
     if (job.status !== 'queued') return;
+    if (this.gated.has(job.taskId)) return;
+    this.gated.add(job.taskId);
+    let gate: string | undefined;
+    try {
+      gate = (await this.screenLines(job.agentId)).slice(-14).find((l) => STARTUP_GATE.test(l));
+    } finally {
+      this.gated.delete(job.taskId);
+    }
+    if (job.status !== 'queued') return;
+    if (gate) {
+      // Stays queued: tick() tries again every TICK_MS and delivers once it is answered.
+      if (!job.waiting) {
+        job.waiting = `Terminalen frågar något innan den startar ("${gate.trim().slice(0, 80)}") – svara i terminalen, sedan skickas uppgiften.`;
+        this.save();
+        this.onWaiting?.(job, job.waiting);
+      }
+      return;
+    }
+    job.waiting = undefined;
     job.status = 'running';
     job.sentAt = Date.now();
     this.save();
@@ -380,6 +405,8 @@ export class JobTracker {
   }
 
   private checking = new Set<string>();
+  /** Queued jobs whose terminal screen is being read before delivery. */
+  private gated = new Set<string>();
 
   /** The coder went quiet: done — unless it is asking something in its terminal. */
   private async stopped(job: Job, note?: string): Promise<void> {
