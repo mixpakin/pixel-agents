@@ -803,6 +803,17 @@ body.embed .msg { max-width: 92%; }
         }, 'Byt modell') : null,
         member ? el('button', {
           type: 'button',
+          onclick: async () => {
+            const key = prompt(`Ny API-nyckel för ${member.name} (sparas bara på den här datorn):`, '');
+            if (!key || !key.trim()) return;
+            try {
+              await call(`/api/aioffice/staff/${member.id}`, 'POST', { apiKey: key.trim() });
+              testStaff(member);
+            } catch (err) { toast(err.message, true); }
+          },
+        }, 'Byt nyckel') : null,
+        member ? el('button', {
+          type: 'button',
           title: 'Ge den här AI:n en egen terminal där fcc-claude kodar med samma NVIDIA-modell',
           onclick: () => terminalFor(member),
         }, member.terminal ? 'Ta bort terminal' : 'Ge terminal (fcc-Claude)') : null,

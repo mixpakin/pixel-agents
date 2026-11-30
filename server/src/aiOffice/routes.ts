@@ -12,7 +12,7 @@ import type { TerminalSessions } from '../terminal/terminalSessions.js';
 import { listDirectories } from '../directories.js';
 import { whiteboardAgents } from '../whiteboard.js';
 import { AiOfficeChat } from './chat.js';
-import { chatCompletion, LLM_SERVICES, serviceById } from './llm.js';
+import { chatCompletion, cleanApiKey, LLM_SERVICES, serviceById } from './llm.js';
 import { loadOrg, parseLevels, saveOrgLevels, subordinatesOf } from './org.js';
 import { cleanName, cleanRole, loadStaff, StaffRoster, targetFor } from './staff.js';
 
@@ -112,7 +112,7 @@ export function registerAiOfficeRoutes(
     const known = serviceById(service);
     const baseUrl = typeof b.baseUrl === 'string' ? b.baseUrl.trim() : '';
     const model = typeof b.model === 'string' && b.model.trim() ? b.model.trim() : known?.defaultModel;
-    const apiKey = typeof b.apiKey === 'string' ? b.apiKey.trim() : '';
+    const apiKey = typeof b.apiKey === 'string' ? cleanApiKey(b.apiKey) : '';
     if (!name || !apiKey || !model || (!known && !(service === 'custom' && /^https?:\/\//.test(baseUrl)))) {
       reply.code(400).send({ error: 'namn, tjänst, modell och API-nyckel behövs' });
       return;
@@ -128,7 +128,7 @@ export function registerAiOfficeRoutes(
       name: cleanName(b.name) ?? undefined,
       role: b.role !== undefined ? cleanRole(b.role) : undefined,
       model: typeof b.model === 'string' && b.model.trim() ? b.model.trim() : undefined,
-      apiKey: typeof b.apiKey === 'string' && b.apiKey.trim() ? b.apiKey.trim() : undefined,
+      apiKey: typeof b.apiKey === 'string' && cleanApiKey(b.apiKey) ? cleanApiKey(b.apiKey) : undefined,
     });
     reply.code(ok ? 200 : 404).send({ ok });
   });
