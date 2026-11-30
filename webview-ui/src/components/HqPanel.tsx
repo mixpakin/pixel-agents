@@ -9,8 +9,14 @@ const HQ_OPEN_EVENT = 'aioffice-hq';
 
 export type HqTab = 'chat' | 'meet' | 'board' | 'staff';
 
-export function openHq(tab: HqTab): void {
-  window.dispatchEvent(new CustomEvent<HqTab>(HQ_OPEN_EVENT, { detail: tab }));
+interface HqOpen {
+  tab: HqTab;
+  /** Pressing the same button again closes HQ; showing it from elsewhere doesn't. */
+  toggle: boolean;
+}
+
+export function openHq(tab: HqTab, toggle = true): void {
+  window.dispatchEvent(new CustomEvent<HqOpen>(HQ_OPEN_EVENT, { detail: { tab, toggle } }));
 }
 
 function hqUrl(token: string, tab: HqTab, embed: boolean): string {
@@ -22,8 +28,8 @@ export function HqPanel() {
 
   useEffect(() => {
     const onOpen = (e: Event) => {
-      const next = (e as CustomEvent<HqTab>).detail;
-      setTab((current) => (current === next ? null : next));
+      const { tab: next, toggle } = (e as CustomEvent<HqOpen>).detail;
+      setTab((current) => (toggle && current === next ? null : next));
     };
     window.addEventListener(HQ_OPEN_EVENT, onOpen);
     return () => window.removeEventListener(HQ_OPEN_EVENT, onOpen);

@@ -44,7 +44,7 @@ import {
 } from './providers/index.js';
 import { relaunchCoders } from './aiOffice/coders.js';
 import { apiStaffProvider } from './providers/terminal/apiStaff.js';
-import { freebuffProvider } from './providers/terminal/freebuff.js';
+import { fccProvider, freebuffProvider } from './providers/terminal/freebuff.js';
 import { PixelAgentsServer } from './server.js';
 import {
   defaultPtyHostSocket,
@@ -328,6 +328,7 @@ async function main(): Promise<void> {
     const runtime = new AgentRuntime(store, claudeProvider, [
       codexProvider,
       freebuffProvider,
+      fccProvider,
       apiStaffProvider,
     ]);
 

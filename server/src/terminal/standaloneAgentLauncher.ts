@@ -52,6 +52,10 @@ export interface LaunchStandaloneAgentOptions {
    *  id, same transcript (read from its end), and the seat its agent sat in
    *  when that one is free. */
   resume?: { sessionId: string; transcript: string; seatId?: string };
+  /** AI Office: run this model (`--model`), whatever the user's Claude
+   *  settings default to — e.g. a tool like fcc may have pointed the default
+   *  at a model only its own proxy can serve. */
+  model?: string;
   cols?: number;
   rows?: number;
 }
@@ -131,7 +135,8 @@ export function launchStandaloneAgent(
 
   let session;
   try {
-    const shell = windowsShellWrap(launch.command, launch.args);
+    const args = options.model ? [...launch.args, '--model', options.model] : launch.args;
+    const shell = windowsShellWrap(launch.command, args);
     session = ptyManager.create({
       agentId: id,
       command: shell.command,

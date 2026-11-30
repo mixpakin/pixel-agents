@@ -40,6 +40,11 @@ function normalizeHookEvent(
   }
 }
 
+/** A terminal-only CLI, read off its output like Freebuff (see the launcher). */
+export function terminalCliProvider(id: string, displayName: string): HookProvider {
+  return { ...freebuffProvider, id, displayName };
+}
+
 export const freebuffProvider: HookProvider = {
   kind: 'hook',
   id: 'freebuff',
@@ -55,3 +60,8 @@ export const freebuffProvider: HookProvider = {
   subagentToolNames: new Set<string>(),
   readingTools: new Set<string>(),
 };
+
+/** fcc-claude: Claude Code through the user's own NVIDIA NIM proxy (fcc). It
+ *  starts a proxy and then Claude in one command, so the office treats it as a
+ *  terminal CLI rather than through Claude's hooks. */
+export const fccProvider: HookProvider = terminalCliProvider('fcc', 'fcc-Claude');

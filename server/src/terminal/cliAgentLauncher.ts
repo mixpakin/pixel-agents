@@ -16,7 +16,11 @@ import type { AgentStateStore } from '../agentStateStore.js';
 import { directoryAt } from '../directories.js';
 import { directoryNameFor, hostDirectory } from '../hostDirectory.js';
 import { assignPaletteIfNeeded } from '../paletteAssigner.js';
-import { FREEBUFF_WORKING_TOOL, freebuffProvider } from '../providers/terminal/freebuff.js';
+import {
+  fccProvider,
+  FREEBUFF_WORKING_TOOL,
+  freebuffProvider,
+} from '../providers/terminal/freebuff.js';
 import { inheritedEnv, terminalEnv } from './terminalEnv.js';
 import { windowsShellWrap } from './standaloneAgentLauncher.js';
 import type { TerminalSessions } from './terminalSessions.js';
@@ -24,6 +28,7 @@ import type { TerminalSessions } from './terminalSessions.js';
 /** CLIs this launcher knows: the command a user would type. */
 export const TERMINAL_CLIS = {
   freebuff: { command: 'freebuff', provider: freebuffProvider },
+  fcc: { command: 'fcc-claude', provider: fccProvider },
 } as const;
 export type TerminalCli = keyof typeof TERMINAL_CLIS;
 

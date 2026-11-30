@@ -50,7 +50,7 @@ import { migrateLayoutColors } from './office/layout/layoutSerializer.js';
 import { overlayProjection } from './office/projection.js';
 import { getPetCount } from './office/sprites/petSpriteData.js';
 import { EditTool, type OfficeLayout, TILE_SIZE } from './office/types.js';
-import { HqPanel } from './components/HqPanel.js';
+import { HqPanel, openHq } from './components/HqPanel.js';
 import { isBrowserRuntime, isE2E } from './runtime.js';
 import { installTestHooks } from './testHooks.js';
 import { transport } from './transport/index.js';
@@ -416,7 +416,7 @@ function App() {
   // watch-only standalone session) ask the host to raise the agent's own
   // terminal — VS Code shows the editor terminal, standalone has nothing to
   // show — and select its character so the office follows the click.
-  const { select: selectTerminal } = terminalDrawer;
+  const { select: selectTerminal, close: closeTerminalDrawer } = terminalDrawer;
   const handleCardSelect = useCallback(
     (agentId: number) => {
       if (terminalAgentIds.includes(agentId)) {
@@ -425,8 +425,14 @@ function App() {
       }
       transport.send({ type: 'focusAgent', id: agentId });
       getOfficeState().selectAndFollow(agentId);
+      // AI Office: an agent without a terminal (a chat AI) talks in the HQ
+      // group chat — show that, not the last terminal that happened to be open.
+      if (isBrowserRuntime) {
+        closeTerminalDrawer();
+        openHq('chat', false);
+      }
     },
-    [terminalAgentIds, selectTerminal],
+    [terminalAgentIds, selectTerminal, closeTerminalDrawer],
   );
 
   // A running conversation pressed in the desktop sidebar: its agent, as its

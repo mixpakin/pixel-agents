@@ -34,7 +34,7 @@ import {
   recordUsageReport,
   usageLimitsMessage,
 } from './usageLimits.js';
-import { rememberCoder } from './aiOffice/coders.js';
+import { CLAUDE_PRO_MODEL, rememberCoder } from './aiOffice/coders.js';
 import { registerAiOfficeRoutes } from './aiOffice/routes.js';
 import { listDirectories, saveUserDirectory } from './directories.js';
 import { isTerminalCli, launchCliAgent } from './terminal/cliAgentLauncher.js';
@@ -351,7 +351,7 @@ function registerWhiteboardRoutes(
       const bypass = store.getAdapter()?.getSetting<boolean>('pixel-agents.bypassPermissions', false);
       agentId = launchStandaloneAgent(
         { store, runtime, ptyManager, provider: claudeProvider },
-        { directoryPath: known.path, bypassPermissions: bypass === true },
+        { directoryPath: known.path, bypassPermissions: bypass === true, model: CLAUDE_PRO_MODEL },
       );
     } else if (isTerminalCli(ai)) {
       agentId = launchCliAgent({ store, runtime, ptyManager }, ai, { directoryPath: known.path });

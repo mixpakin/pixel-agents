@@ -39,7 +39,7 @@ import { hostDirectory } from './hostDirectory.js';
 import { readLayoutFromFile, writeLayoutToFile } from './layoutPersistence.js';
 import { getPaletteCount } from './paletteAssigner.js';
 import type { ConsentEffects } from './providers/hook/consentExecutor.js';
-import { forgetCoder, rememberCoder } from './aiOffice/coders.js';
+import { CLAUDE_PRO_MODEL, forgetCoder, rememberCoder } from './aiOffice/coders.js';
 import { applyConsentChoice } from './providers/hook/consentExecutor.js';
 import { hooksConsentRequest } from './providers/hook/consentGate.js';
 import { claudeProvider, hookProviderById, hookProviders } from './providers/index.js';
@@ -191,6 +191,7 @@ export function handleClientMessage(
           directoryPath: msg.directoryPath as string | undefined,
           bypassPermissions: adapter?.getSetting(KEY_BYPASS_PERMISSIONS, false) ?? false,
           palette: picked,
+          model: CLAUDE_PRO_MODEL,
         },
       );
       // A roster pick moves to the front of every office's roster, once an

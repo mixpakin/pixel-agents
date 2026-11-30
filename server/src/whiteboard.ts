@@ -54,6 +54,7 @@ const STAFF_TITLES: Record<string, string> = {
   claude: 'Claude',
   codex: 'GPT',
   freebuff: 'Freebuff',
+  fcc: 'fcc-Claude',
   api: 'Chatt-AI',
 };
 

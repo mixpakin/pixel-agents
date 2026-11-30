@@ -23,7 +23,11 @@ import { launchCliAgent } from '../terminal/cliAgentLauncher.js';
 import { launchStandaloneAgent } from '../terminal/standaloneAgentLauncher.js';
 import type { TerminalSessions } from '../terminal/terminalSessions.js';
 
-export type CoderAi = 'claude' | 'freebuff';
+/** "Claude" in the office means Claude on the user's own plan: pinned, so a
+ *  default another tool set (fcc's NVIDIA model) can't hijack it. */
+export const CLAUDE_PRO_MODEL = 'opus';
+
+export type CoderAi = 'claude' | 'freebuff' | 'fcc';
 
 export interface SavedCoder {
   key: string;
@@ -59,7 +63,7 @@ function load(): SavedCoder[] {
         typeof c === 'object' &&
         c !== null &&
         typeof (c as SavedCoder).key === 'string' &&
-        ((c as SavedCoder).ai === 'claude' || (c as SavedCoder).ai === 'freebuff') &&
+        ['claude', 'freebuff', 'fcc'].includes((c as SavedCoder).ai) &&
         typeof (c as SavedCoder).directoryPath === 'string',
     );
   } catch {
@@ -134,6 +138,7 @@ export function relaunchCoders(deps: Deps): number {
           directoryPath: coder.directoryPath,
           bypassPermissions: deps.bypassPermissions,
           palette: coder.palette,
+          model: CLAUDE_PRO_MODEL,
           ...(canResume ? { resume: { sessionId: coder.sessionId!, transcript: coder.transcript! } } : {}),
         },
       );
