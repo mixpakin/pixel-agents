@@ -1,3 +1,4 @@
+import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -34,7 +35,16 @@ import {
   recordUsageReport,
   usageLimitsMessage,
 } from './usageLimits.js';
-import { CLAUDE_PRO_MODEL, codersInFolder, forgetCoder, rememberCoder } from './aiOffice/coders.js';
+import {
+  CLAUDE_PRO_MODEL,
+  type CoderAi,
+  coderOf,
+  codersInFolder,
+  forgetCoder,
+  hireCoder,
+  officeHome,
+  rememberCoder,
+} from './aiOffice/coders.js';
 import { registerAiOfficeRoutes } from './aiOffice/routes.js';
 import { ensureRoom, removeRoom, type RoomChange } from './aiOffice/projectRooms.js';
 import { listDirectories, removeUserDirectory, saveUserDirectory } from './directories.js';
@@ -400,15 +410,37 @@ function registerWhiteboardRoutes(
     for (const [id, agent] of options.store) {
       if (agent.projectDir && path.resolve(agent.projectDir).toLowerCase().startsWith(dir.toLowerCase())) inFolder.add(id);
     }
+    // The office's standing coders (not a project's copies) move to the
+    // office's own folder instead of leaving with the project.
+    const standing: Array<{ ai: CoderAi; name?: string }> = [];
     for (const id of inFolder) {
+      const saved = coderOf(id);
+      if (saved && !saved.temporary) standing.push({ ai: saved.ai, name: options.store.get(id)?.agentName });
+      // Windows: the CLI runs under cmd.exe; killing only the shell leaves its
+      // child holding the folder (EPERM) — end the whole process tree.
+      const pid = options.ptyManager?.get(id)?.pid;
+      if (pid && process.platform === 'win32') {
+        await new Promise<void>((resolve) =>
+          execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => resolve()),
+        );
+      }
       options.ptyManager?.dispose(id);
       options.runtime?.closeAgent(id);
       forgetCoder(id);
     }
-    if (inFolder.size) await new Promise((r) => setTimeout(r, 1500));
+    if (inFolder.size) await new Promise((r) => setTimeout(r, 2500));
+    const bringBack = () => {
+      const { runtime, ptyManager, store } = options;
+      if (!runtime || !ptyManager) return;
+      const bypass = store.getAdapter()?.getSetting<boolean>('pixel-agents.bypassPermissions', false) === true;
+      for (const c of standing) {
+        hireCoder({ store, runtime, ptyManager, claudeProvider, bypassPermissions: bypass }, c.ai, officeHome(), c.name);
+      }
+    };
     try {
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 300 });
     } catch (err) {
+      bringBack();
       reply.send({
         ok: false,
         reason: `Kunde inte radera mappen (${err instanceof Error ? err.message : String(err)}). Stäng program som har filer öppna där och försök igen.`,
@@ -418,6 +450,7 @@ function registerWhiteboardRoutes(
     removeUserDirectory(known.path);
     options.store.broadcast({ type: 'directoriesLoaded', directories: listDirectories([]) });
     broadcastRoom(removeRoom(known.path, known.name));
+    bringBack();
     reply.send({ ok: true });
   });
 

@@ -85,6 +85,14 @@ function save(coders: SavedCoder[]): void {
 const keyByAgent = new Map<number, string>();
 
 /** Remember a coder just hired (agentId is its office agent). */
+/** The name a coder gets when nobody named it (shown over its head). */
+export const CODER_TITLES: Record<CoderAi, string> = {
+  claude: 'Claude',
+  freebuff: 'Freebuff',
+  fcc: 'fcc-Claude',
+  copilot: 'Copilot',
+};
+
 export function rememberCoder(
   store: AgentStateStore,
   agentId: number,
@@ -93,6 +101,10 @@ export function rememberCoder(
   temporary = false,
 ): void {
   const agent = store.get(agentId);
+  if (agent && !agent.agentName) {
+    agent.agentName = CODER_TITLES[ai];
+    store.broadcast({ type: 'agentTeamInfo', id: agentId, agentName: agent.agentName });
+  }
   const coder: SavedCoder = {
     key: crypto.randomUUID(),
     ai,
@@ -170,7 +182,9 @@ export function relaunchCoders(deps: Deps): number {
       coder.sessionId = agent.sessionId;
       coder.transcript = agent.jsonlFile;
     }
-    if (agent && coder.name) {
+    if (agent) {
+      // Unnamed (Copilot was): its AI's name, kept from now on.
+      coder.name = coder.name || CODER_TITLES[coder.ai];
       agent.agentName = coder.name;
       store.broadcast({ type: 'agentTeamInfo', id: agentId, agentName: coder.name });
     }
@@ -220,6 +234,22 @@ export function hireCoder(
   }
   rememberCoder(store, agentId, ai, directoryPath, temporary);
   return agentId;
+}
+
+/**
+ * The standing coders' own folder, outside every project (Desktop\AI-Projekt\_Kontor):
+ * deleting a project must not take the office's Claude, Copilot or Freebuff with it.
+ */
+export function officeHome(): string {
+  const desktop = path.join(os.homedir(), 'Desktop');
+  const dir = path.join(fs.existsSync(desktop) ? desktop : os.homedir(), 'AI-Projekt', '_Kontor');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/** The saved coders (temporary copies included). */
+export function savedCoders(): SavedCoder[] {
+  return load();
 }
 
 /** The office's coders whose folder is `directoryPath` (agent ids). */
