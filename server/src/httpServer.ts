@@ -272,6 +272,13 @@ function registerWhiteboardRoutes(
       runtime: options.runtime,
       ptyManager: options.ptyManager,
       privileged,
+      previewAllowed: (token, host) =>
+        standaloneHandshakeVerdict(
+          `/?token=${encodeURIComponent(token)}`,
+          host,
+          options.token,
+          allowedHostnames,
+        ) === 'privileged',
     });
   }
 

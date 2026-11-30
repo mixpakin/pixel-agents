@@ -5,6 +5,8 @@
  */
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import * as fs from 'fs';
+import * as path from 'path';
 
 import type { AgentRuntime } from '../agentRuntime.js';
 import type { AgentStateStore } from '../agentStateStore.js';
@@ -12,6 +14,7 @@ import type { TerminalSessions } from '../terminal/terminalSessions.js';
 import { listDirectories } from '../directories.js';
 import { whiteboardAgents } from '../whiteboard.js';
 import { AiOfficeChat } from './chat.js';
+import { BRIEF_FILE, JobTracker, knownProject, readBrief, writeBrief } from './jobs.js';
 import { chatCompletion, cleanApiKey, LLM_SERVICES, serviceById } from './llm.js';
 import { loadOrg, parseLevels, saveOrgLevels, subordinatesOf } from './org.js';
 import { cleanName, cleanRole, loadStaff, StaffRoster, targetFor } from './staff.js';
@@ -33,9 +36,13 @@ export function registerAiOfficeRoutes(
     runtime: AgentRuntime;
     ptyManager: TerminalSessions | undefined;
     privileged: Guard;
+    /** Whether a preview URL's token (and the request's Host) grants access. */
+    previewAllowed?: (token: string, host: string | undefined) => boolean;
   },
 ): void {
   const { store, runtime, ptyManager, privileged } = deps;
+  const jobs = new JobTracker(store, ptyManager);
+  app.addHook('onClose', async () => jobs.dispose());
   const roster = new StaffRoster(store, runtime, ptyManager);
   roster.seatAll();
   const chat = new AiOfficeChat(roster, runtime, store, ptyManager);
@@ -63,8 +70,172 @@ export function registerAiOfficeRoutes(
       meeting: chat.meeting,
       projects: listDirectories([]).map((d) => ({ name: d.name, path: d.path })),
       org: loadOrg(),
+      jobs: jobs.all(),
+      briefs: Object.fromEntries(
+        listDirectories([]).map((d) => [d.path, fs.existsSync(path.join(d.path, BRIEF_FILE))]),
+      ),
     });
   });
+
+  // ── Jobs: a board task sent to a coder, with undo and a report ──
+  app.post('/api/aioffice/job/send', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const b = body(request);
+    if (typeof b.taskId !== 'string' || typeof b.agentId !== 'number' || typeof b.text !== 'string') {
+      reply.code(400).send({ error: 'taskId, agentId och text behövs' });
+      return;
+    }
+    reply.send(
+      await jobs.send({
+        taskId: b.taskId.slice(0, 64),
+        agentId: b.agentId,
+        title: typeof b.title === 'string' ? b.title : b.text,
+        text: b.text.slice(0, 6000),
+        project: typeof b.project === 'string' ? b.project : undefined,
+      }),
+    );
+  });
+
+  app.post<{ Params: { id: string } }>('/api/aioffice/job/:id/undo', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const result = await jobs.undo(request.params.id);
+    reply.code(result.ok ? 200 : 400).send(result);
+  });
+
+  app.post<{ Params: { id: string } }>('/api/aioffice/job/:id/review', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const job = jobs.get(request.params.id);
+    const staffId = body(request).staffId;
+    if (!job || typeof staffId !== 'string') {
+      reply.code(400).send({ error: 'okänd uppgift eller granskare' });
+      return;
+    }
+    const diff = await jobs.diff(job.taskId);
+    const brief = job.project ? readBrief(job.project).slice(0, 4000) : '';
+    const answer = await chat.ask(
+      staffId,
+      'Du granskar en kodares arbete åt VD. Var konkret: vad ser bra ut, vilka buggar eller risker ser du, ' +
+        'och vad bör fixas innan det godkänns. Avsluta med en rad: "Bedömning: Godkänn" eller "Bedömning: Fixa först".',
+      [
+        `Uppgift: ${job.title}`,
+        brief ? `Projektbrief:\n${brief}` : '',
+        job.summary ? `Kodarens sammanfattning:\n${job.summary}` : '',
+        job.files ? `Ändrade filer:\n${job.files}` : '',
+        diff ? `Ändringarna (git diff):\n${diff}` : 'Inga kodändringar att visa.',
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+    );
+    if (!answer.text) {
+      reply.code(400).send({ error: answer.error ?? 'inget svar' });
+      return;
+    }
+    const by = loadStaff().find((m) => m.id === staffId)?.name ?? 'Granskare';
+    jobs.setReview(job.taskId, { by, text: answer.text, at: Date.now() });
+    reply.send({ ok: true });
+  });
+
+  // ── Project brief (PROJEKT.md in the project folder) ──
+  app.get<{ Querystring: { project?: string } }>('/api/aioffice/brief', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const dir = knownProject(request.query.project);
+    if (!dir) {
+      reply.code(404).send({ error: 'okänt projekt' });
+      return;
+    }
+    reply.send({ text: readBrief(dir) });
+  });
+
+  app.post('/api/aioffice/brief', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const b = body(request);
+    const dir = knownProject(b.project);
+    if (!dir || typeof b.text !== 'string') {
+      reply.code(400).send({ error: 'okänt projekt' });
+      return;
+    }
+    try {
+      writeBrief(dir, b.text);
+      reply.send({ ok: true });
+    } catch (err) {
+      reply.code(500).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // ── Preview: a project's files as a website ──
+  //   /preview/<token>/<project index>/<file>  (the token in the path, so the
+  //   page's own relative links to its CSS, JS and images keep working)
+  const PREVIEW_TYPES: Record<string, string> = {
+    '.html': 'text/html; charset=utf-8',
+    '.htm': 'text/html; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.mjs': 'text/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif',
+    '.webp': 'image/webp',
+    '.ico': 'image/x-icon',
+    '.wasm': 'application/wasm',
+    '.pck': 'application/octet-stream',
+    '.mp3': 'audio/mpeg',
+    '.ogg': 'audio/ogg',
+    '.wav': 'audio/wav',
+    '.woff2': 'font/woff2',
+    '.woff': 'font/woff',
+    '.ttf': 'font/ttf',
+    '.txt': 'text/plain; charset=utf-8',
+    '.md': 'text/plain; charset=utf-8',
+  };
+  app.get<{ Params: { token: string; proj: string; '*': string } }>(
+    '/preview/:token/:proj/*',
+    async (request, reply) => {
+      if (!deps.previewAllowed?.(request.params.token, request.headers.host)) {
+        reply.code(401).send('Saknar behörighet');
+        return;
+      }
+      const project = listDirectories([])[Number(request.params.proj)];
+      if (!project) {
+        reply.code(404).send('Okänt projekt');
+        return;
+      }
+      const root = path.resolve(project.path);
+      let rel = request.params['*'] || '';
+      let file = path.resolve(root, rel);
+      if (file !== root && !file.startsWith(root + path.sep)) {
+        reply.code(403).send('Utanför projektet');
+        return;
+      }
+      if (rel.split(/[\\/]/).some((part) => part.startsWith('.'))) {
+        reply.code(404).send('Hittades inte');
+        return;
+      }
+      try {
+        if (fs.statSync(file).isDirectory()) {
+          rel = path.join(rel, 'index.html');
+          file = path.join(file, 'index.html');
+        }
+        const data = fs.readFileSync(file);
+        reply
+          .header('Cache-Control', 'no-store')
+          .type(PREVIEW_TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream')
+          .send(data);
+      } catch {
+        reply
+          .code(404)
+          .type('text/html; charset=utf-8')
+          .send(
+            `<body style="font-family:system-ui;background:#1e1e2e;color:#ddd;padding:40px">` +
+              `<h2>Hittade inte ${rel ? rel.replace(/[<>&]/g, '') : 'index.html'}</h2>` +
+              `<p>Projektet <b>${project.name.replace(/[<>&]/g, '')}</b> har ingen sådan fil än. ` +
+              `Be en kodare skapa <code>index.html</code> i projektmappen, så syns sidan här.</p></body>`,
+          );
+      }
+    },
+  );
 
   // A project's org chart: levels of names, top first.
   app.post('/api/aioffice/org', async (request, reply) => {

@@ -88,6 +88,15 @@ nav.tabs button.on { color: var(--text); border-bottom-color: var(--accent-brigh
 .card { background: var(--card); border: 2px solid var(--border); padding: 10px; display: flex; flex-direction: column; gap: 8px; cursor: grab; }
 .card.dragging { opacity: .4; }
 .card .title { line-height: 1.35; word-break: break-word; }
+.card .report { border-top: 1px dashed var(--border); padding-top: 6px; font-size: 13px; display: flex; flex-direction: column; gap: 6px; }
+.card .report pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: Consolas, ui-monospace, monospace; font-size: 12px; color: var(--muted); max-height: 140px; overflow: auto; }
+.card .report .said { white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto; }
+.card .report .rev { white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto; border-left: 3px solid var(--accent-bright); padding-left: 8px; }
+.card .report .lbl { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.modal { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: none; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
+.modal.on { display: flex; }
+.modal .box { width: min(720px, 100%); max-height: 90vh; display: flex; flex-direction: column; gap: 10px; }
+.modal textarea { width: 100%; min-height: 50vh; font-family: Consolas, ui-monospace, monospace; font-size: 14px; }
 .card .note { color: var(--muted); font-size: 14px; line-height: 1.35; white-space: pre-wrap; word-break: break-word; }
 .card select { width: 100%; }
 .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
@@ -219,6 +228,20 @@ body.embed .msg { max-width: 92%; }
     <span class="hint">Projekt:</span>
     <select id="projSelect" aria-label="Projekt"></select>
     <button type="button" id="newProjBtn">+ Nytt projekt</button>
+    <button type="button" id="briefBtn" title="Mål, teknik och stil – alla AI:er läser den innan de jobbar">Projektbrief</button>
+    <button type="button" id="previewBtn" title="Öppna projektets index.html som en webbsida">Förhandsvisa</button>
+  </div>
+  <div class="modal" id="briefModal">
+    <div class="box">
+      <h3 id="briefTitle">Projektbrief</h3>
+      <div class="hint">Sparas som PROJEKT.md i projektmappen. Kodarna läser den före varje uppgift, och granskarna får den med.</div>
+      <textarea id="briefText" spellcheck="false"></textarea>
+      <div class="row">
+        <button class="primary" type="button" id="briefSave">Spara</button>
+        <button type="button" id="briefTemplate">Fyll i mall</button>
+        <button type="button" id="briefClose">Stäng</button>
+      </div>
+    </div>
   </div>
   <form class="bar" id="addForm" autocomplete="off">
     <input class="grow" id="newTitle" maxlength="500" placeholder="Ny uppgift, t.ex. &quot;Gör bokningsformuläret mobilvänligt&quot;" aria-label="Ny uppgift">
@@ -566,8 +589,9 @@ body.embed .msg { max-width: 92%; }
     if (!agent) return;
     const text = task.note ? `${task.title} — ${task.note}` : task.title;
     try {
-      const data = await call('/api/whiteboard/send', 'POST', { agentId: agent.id, text });
+      const data = await call('/api/aioffice/job/send', 'POST', { taskId: task.id, agentId: agent.id, title: task.title, text, project: task.project });
       if (!data.sent) { toast(`${agent.name} har ingen terminal i kontoret – skriv uppgiften till den själv.`, true); return; }
+      if (data.gitNote) setTimeout(() => toast(data.gitNote, true), 2500);
       task.sentAt = Date.now();
       task.column = 'doing';
       workedSinceSend.delete(task.id);
@@ -633,6 +657,7 @@ body.embed .msg { max-width: 92%; }
       task.note ? el('div', { class: 'note' }, task.note) : null,
       select,
       statusLine(agent),
+      reportOf(task),
       el('div', { class: 'row' },
         el('button', { type: 'button', title: 'Flytta vänster', disabled: colIndex === 0, onclick: () => move(task, -1) }, '◀'),
         el('button', { type: 'button', title: 'Flytta höger', disabled: colIndex === COLUMNS.length - 1, onclick: () => move(task, 1) }, '▶'),
@@ -667,6 +692,114 @@ body.embed .msg { max-width: 92%; }
     );
     return node;
   }
+  // ── Report, undo and review on a card ───────────────────
+  function reportOf(task) {
+    const job = (hq.jobs || {})[task.id];
+    if (!job || job.sentAt < (task.sentAt || 0) - 60000) return null;
+    const reviewers = hq.staff.filter((m) => m.hasKey && m.agentId !== null);
+    const parts = [];
+    if (job.status === 'running') parts.push(el('div', { class: 'lbl' }, job.sawWorking ? 'Jobbar…' : 'Skickad – väntar på att kodaren börjar'));
+    if (job.status === 'undone') parts.push(el('div', { class: 'lbl' }, '↩ Ändringarna är ångrade'));
+    if (job.summary) parts.push(el('div', { class: 'lbl' }, 'Kodaren säger'), el('div', { class: 'said' }, job.summary));
+    if (job.files) parts.push(el('div', { class: 'lbl' }, 'Ändrade filer'), el('pre', null, job.files));
+    if (job.review) parts.push(el('div', { class: 'lbl' }, `Granskning av ${job.review.by}`), el('div', { class: 'rev' }, job.review.text));
+    const buttons = [];
+    if (job.snapshot && job.status !== 'undone') {
+      buttons.push(el('button', { type: 'button', class: 'danger', title: 'Återställ projektmappen till hur den var innan uppgiften skickades', onclick: () => undoJob(task, job) }, 'Ångra ändringar'));
+    }
+    if (job.status === 'done' && job.snapshot && reviewers.length) {
+      const pick = el('select', { 'aria-label': 'Granskare' }, ...reviewers.map((m) => el('option', { value: m.id }, m.name)));
+      buttons.push(pick, el('button', { type: 'button', onclick: (e) => reviewJob(task, pick.value, e.target) }, job.review ? 'Granska igen' : 'Granska'));
+    }
+    if (!job.snapshot && job.gitNote) parts.push(el('div', { class: 'lbl' }, job.gitNote));
+    if (!parts.length && !buttons.length) return null;
+    return el('div', { class: 'report' }, ...parts, buttons.length ? el('div', { class: 'row' }, ...buttons) : null);
+  }
+  async function undoJob(task, job) {
+    if (!confirm(`Ångra allt som ändrades i projektmappen sedan "${task.title}" skickades?\n\nFiler som skapats efter det tas bort och ändrade filer återställs. Kodaren bör inte jobba just nu.`)) return;
+    try {
+      await call(`/api/aioffice/job/${task.id}/undo`, 'POST', {});
+      toast('Projektet är återställt');
+      task.column = 'todo';
+      await saveTasks();
+      await poll();
+      renderBoard(true);
+    } catch (err) { toast(err.message, true); }
+  }
+  async function reviewJob(task, staffId, button) {
+    if (button) { button.disabled = true; button.textContent = 'Granskar…'; }
+    try {
+      await call(`/api/aioffice/job/${task.id}/review`, 'POST', { staffId });
+      await poll();
+      renderBoard(true);
+      toast('Granskningen är klar');
+    } catch (err) {
+      toast(err.message, true);
+      if (button) { button.disabled = false; button.textContent = 'Granska'; }
+    }
+  }
+
+  // ── Project brief + preview ──────────────────────────────
+  const BRIEF_TEMPLATE = [
+    '# Projekt',
+    '',
+    '## Mål',
+    '- Vad ska byggas och för vem?',
+    '',
+    '## Teknik',
+    '- T.ex. HTML/CSS/JavaScript, Godot 4, Roblox (Luau)',
+    '- Ingång: index.html (webb) / main-scen (spel)',
+    '',
+    '## Stil',
+    '- Färger, känsla, pixelart eller modernt…',
+    '',
+    '## Regler för AI:erna',
+    '- Ändra bara det uppgiften gäller.',
+    '- Håll koden enkel och kommenterad på svenska.',
+    '- Skriv en kort sammanfattning när du är klar.',
+    '',
+    '## Klart betyder',
+    '- Det går att köra/öppna utan fel.',
+    '',
+  ].join('\n');
+  function needProject() {
+    if (currentProject) return true;
+    toast('Välj ett projekt först', true);
+    return false;
+  }
+  $('briefBtn').addEventListener('click', async () => {
+    if (!needProject()) return;
+    try {
+      const res = await fetch(`${api('/api/aioffice/brief')}&project=${encodeURIComponent(currentProject)}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Kunde inte läsa briefen');
+      const p = hq.projects.find((x) => x.path === currentProject);
+      $('briefTitle').textContent = `Projektbrief – ${p ? p.name : ''}`;
+      $('briefText').value = data.text || '';
+      $('briefModal').classList.add('on');
+      $('briefText').focus();
+    } catch (err) { toast(err.message, true); }
+  });
+  $('briefTemplate').addEventListener('click', () => {
+    if ($('briefText').value.trim() && !confirm('Ersätta texten med mallen?')) return;
+    $('briefText').value = BRIEF_TEMPLATE;
+  });
+  $('briefClose').addEventListener('click', () => $('briefModal').classList.remove('on'));
+  $('briefSave').addEventListener('click', async () => {
+    try {
+      await call('/api/aioffice/brief', 'POST', { project: currentProject, text: $('briefText').value });
+      $('briefModal').classList.remove('on');
+      toast('Briefen är sparad (PROJEKT.md)');
+      poll();
+    } catch (err) { toast(err.message, true); }
+  });
+  $('previewBtn').addEventListener('click', () => {
+    if (!needProject()) return;
+    const i = hq.projects.findIndex((x) => x.path === currentProject);
+    if (i < 0) return;
+    window.open(`/preview/${encodeURIComponent(token)}/${i}/`, '_blank', 'noopener');
+  });
+
   function inProject(t) { return !currentProject || t.project === currentProject; }
   function column(col) {
     const mine = tasks.filter((t) => t.column === col.id && inProject(t));
@@ -690,7 +823,7 @@ body.embed .msg { max-width: 92%; }
     return node;
   }
   function renderBoard(force) {
-    const key = JSON.stringify({ tasks, agents });
+    const key = JSON.stringify({ tasks, agents, jobs: hq.jobs, n: hq.staff.length });
     if (!force && key === boardKey) return;
     if (!force && editing($board)) return;
     boardKey = key;

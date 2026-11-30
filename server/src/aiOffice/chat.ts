@@ -410,6 +410,39 @@ export class AiOfficeChat {
     return { ok: true };
   }
 
+  /**
+   * One question to one employee outside the chats (a code review): the
+   * character thinks and speaks as usual; Nollställ stops it.
+   */
+  async ask(staffId: string, system: string, user: string): Promise<{ text?: string; error?: string }> {
+    const member = this.participants().find((m) => m.id === staffId);
+    if (!member) return { error: 'den här AI:n kan inte svara (saknar nyckel eller sitter inte i kontoret)' };
+    const key = `ask:${staffId}`;
+    if (this.dms.has(key)) return { error: `${member.name} är redan upptagen med en granskning` };
+    const abort = new AbortController();
+    this.dms.set(key, abort);
+    try {
+      const target = targetFor(member);
+      if (!target) return { error: 'ingen nyckel' };
+      this.showThinking(member);
+      const text = await chatCompletion(
+        target,
+        [
+          { role: 'system', content: this.systemPrompt(member, [member], system) },
+          { role: 'user', content: user },
+        ],
+        { signal: abort.signal, maxTokens: 2500 },
+      );
+      this.showSaying(member, text);
+      return { text };
+    } catch (err) {
+      this.quiet(member);
+      return { error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      if (this.dms.get(key) === abort) this.dms.delete(key);
+    }
+  }
+
   /** The VD writes in the group chat. Answers arrive in the log as they come. */
   post(text: string): { ok: boolean; error?: string } {
     const clean = text.trim().slice(0, 4000);
