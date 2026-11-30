@@ -151,6 +151,14 @@ body.embed .msg { max-width: 92%; }
 .progress { height: 12px; background: var(--bg-dark); border: 2px solid var(--border); }
 .progress > div { height: 100%; background: var(--green); width: 0; transition: width .4s; }
 #bLog { height: 46vh; }
+.livegrid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 10px; }
+@media (max-width: 900px) { .livegrid { grid-template-columns: 1fr; } }
+#pcLiveFrame { width: 100%; height: 460px; border: 2px solid var(--border); background: #fff; }
+.livecoders { display: flex; flex-direction: column; gap: 8px; max-height: 460px; overflow: auto; }
+.livecoder { border: 2px solid var(--border); padding: 6px; background: var(--bg-dark); }
+.livecoder.on { border-color: var(--green); }
+.livecoder.wait { border-color: var(--amber); }
+.livecoder pre { margin: 4px 0 0; font-size: 11px; line-height: 1.3; white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto; color: #cfd3e0; }
 .autolog { max-height: 260px; overflow: auto; font-size: 13px; display: flex; flex-direction: column; gap: 3px; margin-top: 6px; }
 .autolog .t { color: var(--muted); margin-right: 6px; font-variant-numeric: tabular-nums; }
 .autolog .f { color: var(--accent-bright); margin-right: 6px; }
@@ -384,6 +392,21 @@ body.embed #bMap.hidden-map { display: none; }
     </div>
     <div class="hint" id="pcTeam">Med i projektet – chatt-AI:er svarar när du skriver; kodare jobbar via <b>Autopilot</b>, <b>Fråga alla kodare</b> eller <b>@Namn</b>:</div>
     <div class="checks" id="pcMembers"></div>
+    <div class="row">
+      <label title="De ikryssade kodarna (Claude, Copilot, Freebuff…) läser koden och svarar i samtalet – utan att koda – och chatt-AI:erna svarar på det de säger"><input type="checkbox" id="pcTeam2"> 🤝 Kodarna pratar med i samtalet</label>
+      <button type="button" id="pcLiveBtn" title="Se vad kodarna gör just nu och spelet/sidan medan den byggs">📺 Live</button>
+    </div>
+    <div class="box" id="pcLive" style="display:none">
+      <div class="row"><b>📺 Live</b><span class="hint" id="pcLiveInfo"></span>
+        <label class="hint"><input type="checkbox" id="pcLiveAuto" checked> Ladda om sidan när filerna ändras</label>
+        <button type="button" id="pcLiveReload">↻ Ladda om</button>
+        <button type="button" id="pcLiveOpen">Öppna i egen flik</button>
+      </div>
+      <div class="livegrid">
+        <iframe id="pcLiveFrame" title="Projektets sida" sandbox="allow-scripts allow-pointer-lock"></iframe>
+        <div id="pcLiveCoders" class="livecoders"></div>
+      </div>
+    </div>
     <div class="log" id="pcLog"></div>
     <form class="row" id="pcForm" autocomplete="off">
       <input id="pcText" style="flex:1 1 300px" maxlength="4000" placeholder="Skriv till de valda… (eller @Namn till en)">
@@ -807,11 +830,56 @@ body.embed #bMap.hidden-map { display: none; }
     if (!currentProject) { toast('Välj ett projekt först', true); return; }
     $('pcText').value = '';
     try {
-      await call('/api/aioffice/project/chat', 'POST', { project: currentProject, text });
+      await call('/api/aioffice/project/chat', 'POST', { project: currentProject, text, team: $('pcTeam2').checked });
       await loadProjectChat();
       renderProjectChat();
     } catch (err) { toast(err.message, true); $('pcText').value = text; }
   });
+  // ── Team talk switch (per project, this browser) ──
+  const teamKey = () => `aioffice-team:${currentProject}`;
+  function syncTeamBox() { try { $('pcTeam2').checked = localStorage.getItem(teamKey()) === '1'; } catch {} }
+  $('pcTeam2').addEventListener('change', () => { try { localStorage.setItem(teamKey(), $('pcTeam2').checked ? '1' : '0'); } catch {} });
+  $('pcProject').addEventListener('change', () => setTimeout(syncTeamBox, 0));
+  setTimeout(syncTeamBox, 500);
+
+  // ── Live: the page being built, and what each coder does ──
+  let liveOpen = false, liveStamp = 0, liveIndex = null;
+  async function loadLive() {
+    if (!liveOpen || !currentProject || tab !== 'project') return;
+    let d;
+    try { d = await call(`/api/aioffice/live?project=${encodeURIComponent(currentProject)}`); } catch { return; }
+    // The page: reloaded when a file changed (if wanted).
+    if (d.preview === null) {
+      $('pcLiveInfo').textContent = 'Projektet har ingen index.html än – sidan syns här när den finns.';
+      if ($('pcLiveFrame').getAttribute('src')) $('pcLiveFrame').removeAttribute('src');
+    } else {
+      $('pcLiveInfo').textContent = `Senast ändrad ${new Date(d.stamp).toLocaleTimeString('sv-SE')}`;
+      const src = `/preview/${encodeURIComponent(token)}/${d.preview}/`;
+      if (liveIndex !== d.preview || !$('pcLiveFrame').getAttribute('src')) { liveIndex = d.preview; liveStamp = d.stamp; $('pcLiveFrame').src = src; }
+      else if (d.stamp > liveStamp && $('pcLiveAuto').checked) { liveStamp = d.stamp; $('pcLiveFrame').src = src + '?t=' + Date.now(); }
+    }
+    $('pcLiveCoders').replaceChildren(...(d.coders.length ? d.coders.map((c) => {
+      const j = c.job;
+      const state = j && j.waiting ? `⏸️ väntar på dig: ${j.waiting}`
+        : j ? `${j.talk ? '💬' : '🔨'} ${j.status === 'queued' ? 'i kö: ' : ''}${j.title} (${ago(j.since)})`
+        : c.working ? '🔨 jobbar' : '💤 ledig';
+      return el('div', { class: 'livecoder' + (j && j.waiting ? ' wait' : c.working ? ' on' : '') },
+        el('b', null, c.name), el('div', { class: 'hint' }, state + (c.tool ? ` · ${c.tool}` : '')),
+        c.lines.length ? el('pre', null, c.lines.join('\n')) : null);
+    }) : [el('div', { class: 'hint' }, 'Ingen kodare jobbar i projektet just nu.')]));
+  }
+  $('pcLiveBtn').addEventListener('click', () => {
+    liveOpen = !liveOpen;
+    $('pcLive').style.display = liveOpen ? '' : 'none';
+    $('pcLiveBtn').classList.toggle('primary', liveOpen);
+    if (!liveOpen) $('pcLiveFrame').removeAttribute('src');
+    liveIndex = null;
+    loadLive();
+  });
+  $('pcLiveReload').addEventListener('click', () => { const f = $('pcLiveFrame'); if (f.getAttribute('src')) f.src = f.getAttribute('src').split('?')[0] + '?t=' + Date.now(); });
+  $('pcLiveOpen').addEventListener('click', () => $('previewBtn').click());
+  setInterval(loadLive, 2000);
+
   const AUTO_STATUS = { planning: 'planerar…', approve: 'väntar på ditt godkännande', building: 'bygger', paused: 'pausad', done: 'klar', stopped: 'stoppad' };
   const ago = (t) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'nyss' : `${m} min`; };
   const PART_STATUS = { todo: '⏳ väntar', building: '🔨 byggs', review: '🔍 granskas', done: '✅ klar', failed: '⚠️ inte godkänd' };

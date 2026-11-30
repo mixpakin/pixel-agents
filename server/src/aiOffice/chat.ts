@@ -430,11 +430,13 @@ export class AiOfficeChat {
     text: string,
     answerers: ApiStaffMember[],
     brief: string,
+    /** Who says `text`: the VD (default), or the office ("the coders answered – react"). */
+    opts: { from?: 'VD' | 'System'; coders?: string[] } = {},
   ): { ok: boolean; error?: string } {
     const clean = text.trim().slice(0, 4000);
     if (!clean) return { ok: false, error: 'tomt meddelande' };
     const key = `proj:${project}`;
-    this.add('VD', clean, 'project', undefined, project);
+    this.add(opts.from ?? 'VD', clean, 'project', undefined, project);
     if (answerers.length === 0) return { ok: true };
     if (this.dms.has(key)) return { ok: true }; // they read it on their next turn
     const abort = new AbortController();
@@ -466,6 +468,9 @@ export class AiOfficeChat {
                     'UPPREPA INTE DIG SJÄLV: har du redan sagt något, säg det inte igen och räkna aldrig hur många gånger något sagts. Frågar VD igen eller säger emot: ta det på allvar och svara på ett nytt sätt – förklara, föreslå något annat eller fråga vad VD menar. VD bestämmer, inte ni. ' +
                     'Var ärlig om vad ni inte vet (ni ser inte filerna på datorn, bara chatten och kodarnas rapporter) – säg det en gång och gissa inte. ' +
                     'Har du inget nytt att tillföra (du skulle bara hålla med): svara bara PASS.' +
+                    (opts.coders?.length
+                      ? ` Kodarna ${opts.coders.join(', ')} är med i samtalet: de läser koden i projektmappen och svarar här efter en stund. Ställ gärna frågor till dem, bygg vidare på deras förslag, och när ni är överens: be VD trycka "💡 Lägg in i autopiloten".`
+                      : '') +
                     (brief ? `\n\nProjektbrief:\n${brief.slice(0, 3000)}` : ''),
                 ),
               },

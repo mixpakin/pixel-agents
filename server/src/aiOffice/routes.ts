@@ -24,14 +24,14 @@ import type { Job } from './jobs.js';
 import { BRIEF_FILE, JobTracker, knownProject, readBrief, writeBrief } from './jobs.js';
 import { chatCompletion, cleanApiKey, LLM_SERVICES, serviceById } from './llm.js';
 import { loadOrg, parseLevels, saveOrgLevels, subordinatesOf } from './org.js';
-import { codersIn, coderOf, forgetCoder, hireCoder } from './coders.js';
+import { codersIn, codersInFolder, coderOf, forgetCoder, hireCoder } from './coders.js';
 
 /** A project copy of a coder (Freebuff-<projekt>) idle this long is closed. */
 const TEMP_CODER_IDLE_MS = 10 * 60_000;
 import type { FurnitureAsset } from '../../../core/src/assets/manifestUtils.js';
 import type { HookProvider } from '../../../core/src/provider.js';
 import { registerBuildRoutes } from './buildRoutes.js';
-import { cleanName, cleanRole, limitOf, loadStaff, StaffRoster, targetFor, usageOf } from './staff.js';
+import { type ApiStaffMember, cleanName, cleanRole, limitOf, loadStaff, StaffRoster, targetFor, usageOf } from './staff.js';
 import { usageLimitsMessage } from '../usageLimits.js';
 
 type Guard = (request: FastifyRequest, reply: FastifyReply) => boolean;
@@ -164,6 +164,10 @@ export function registerAiOfficeRoutes(
     }
     if (job.discussion) {
       discussions.onJobFinished(job);
+      return;
+    }
+    if (job.talk && job.project) {
+      onTalkAnswered(job);
       return;
     }
     if (!job.project) return;
@@ -528,6 +532,77 @@ export function registerAiOfficeRoutes(
     reply.send({ ok: true });
   });
 
+  // ── Team talk: the chosen coders join the chat's conversation (text, no code) ──
+  const talks = new Map<string, { project: string; projectName: string; left: number; answerers: ApiStaffMember[]; coders: string[] }>();
+  async function startTalk(
+    dir: string,
+    projectName: string,
+    text: string,
+    talkers: Array<{ name: string; agentId: number; aliases: string[] }>,
+    answerers: ApiStaffMember[],
+  ): Promise<void> {
+    const batch = `talk-${Date.now().toString(36)}`;
+    const recent = chat
+      .projectLog(dir, 14)
+      .filter((e) => e.from !== 'System')
+      .map((e) => `${e.from}: ${e.text.replace(/\s+/g, ' ').slice(0, 400)}`)
+      .join('\n');
+    talks.set(batch, { project: dir, projectName, left: talkers.length, answerers, coders: talkers.map((c) => c.name) });
+    chat.projectNote(dir, 'System', `🤝 ${talkers.map((c) => c.name).join(', ')} läser koden och svarar i samtalet – det tar en stund.`);
+    const reached = new Set<number>();
+    for (const asked of talkers) {
+      const coder = { ...asked, ...(await placeCoder(dir, asked)) };
+      if (reached.has(coder.agentId)) {
+        const t = talks.get(batch);
+        if (t) t.left--;
+        continue;
+      }
+      reached.add(coder.agentId);
+      const sent = await jobs.send({
+        taskId: `${batch}-${coder.agentId}`,
+        agentId: coder.agentId,
+        title: `Teamsamtal: ${text.slice(0, 120)}`,
+        text:
+          `TEAMSAMTAL i projektet "${projectName}" – KODA INTE och ändra inga filer nu, svara bara med text (kort, 3–8 meningar). ` +
+          `Du är ${coder.name} i ett team med ${[...answerers.map((m) => m.name), ...talkers.map((c) => c.name).filter((n) => n !== coder.name)].join(', ')}. ` +
+          `Läs gärna koden i projektmappen så dina förslag blir konkreta (vilka filer, vad som saknas, vad som är svårt). ` +
+          `VD skrev: "${text.slice(0, 1500)}". Senaste i chatten:\n${recent.slice(-3000)}\nSvara med dina idéer och vad du själv skulle bygga.`,
+        project: dir,
+        talk: batch,
+      });
+      if (!sent.sent) {
+        chat.projectNote(dir, 'System', `${coder.name} kunde inte vara med (ingen terminal).`);
+        const t = talks.get(batch);
+        if (t) t.left--;
+      } else if (sent.queued) {
+        chat.projectNote(dir, 'System', `${coder.name} bygger just nu – svarar när den är klar.`);
+      }
+    }
+    const t = talks.get(batch);
+    if (t && t.left <= 0) talks.delete(batch);
+  }
+  function onTalkAnswered(job: Job): void {
+    const batch = job.talk ?? '';
+    const said = (job.summary ?? '').trim();
+    chat.projectNote(job.project!, coderName(job.agentId), said || '(svarade inget)');
+    const t = talks.get(batch);
+    if (!t) return;
+    t.left--;
+    if (t.left > 0) return;
+    talks.delete(batch);
+    // Everyone has spoken: the chat AIs react, and the talk goes on.
+    if (t.answerers.length) {
+      chat.projectSay(
+        t.project,
+        t.projectName,
+        `Kodarna (${t.coders.join(', ')}) har svarat. Reagera på vad de sa, bygg vidare och enas om vad som ska byggas.`,
+        t.answerers,
+        readBrief(t.project),
+        { from: 'System', coders: t.coders },
+      );
+    }
+  }
+
   app.post('/api/aioffice/project/chat', async (request, reply) => {
     if (!privileged(request, reply)) return;
     const b = body(request);
@@ -553,11 +628,16 @@ export function registerAiOfficeRoutes(
     const chatIds = new Set(chat.participants().map((m) => m.id));
     const answerers = targets.flatMap((c) => (c.member && chatIds.has(c.member.id) ? [c.member] : []));
     const toCoders = targets.filter((c) => c.kind === 'coder');
-    if (!mentions.length && crew.some((c) => c.kind === 'coder' && isChosen(c, chosen))) {
+    if (b.team !== true && !mentions.length && crew.some((c) => c.kind === 'coder' && isChosen(c, chosen))) {
       // (said once per message so the VD knows why the coders stay quiet)
-      chat.projectNote(dir, 'System', 'Kodarna får bara det som skickas till dem med @Namn (eller via Autopilot / Fråga alla kodare).');
+      chat.projectNote(dir, 'System', 'Kodarna får bara det som skickas till dem med @Namn (eller via Autopilot / Fråga alla kodare). Kryssa i "🤝 Kodarna pratar med" så är de med i samtalet.');
     }
-    const result = chat.projectSay(dir, projectName, text, answerers, readBrief(dir));
+    const team = b.team === true && !mentions.length;
+    const talkers = team ? crew.filter((c) => c.kind === 'coder' && isChosen(c, chosen)) : [];
+    const result = chat.projectSay(dir, projectName, text, answerers, readBrief(dir), {
+      coders: talkers.map((c) => c.name),
+    });
+    if (talkers.length) void startTalk(dir, projectName, text, talkers, answerers);
     const clean = text.replace(/@([\p{L}\p{N}_-]+)\s*:?/gu, '').trim() || text;
     const reached = new Set<number>();
     for (const asked of toCoders) {
@@ -748,6 +828,56 @@ export function registerAiOfficeRoutes(
     } catch (err) {
       reply.code(500).send({ error: err instanceof Error ? err.message : String(err) });
     }
+  });
+
+  // ── Live: what the coders in a project do right now, and when its files last changed ──
+  app.get<{ Querystring: { project?: string } }>('/api/aioffice/live', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const dir = knownProject(request.query.project);
+    if (!dir) return reply.code(400).send({ error: 'okänt projekt' });
+    const active = jobs.activeIn(dir);
+    const ids = new Set<number>([...active.map((j) => j.agentId), ...codersInFolder(dir)]);
+    const coders = await Promise.all(
+      [...ids].map(async (id) => {
+        const job = active.find((j) => j.agentId === id && j.status === 'running') ?? active.find((j) => j.agentId === id);
+        const agent = store.get(id);
+        return {
+          agentId: id,
+          name: coderName(id),
+          working: !!agent?.turnActive,
+          tool: agent ? [...agent.activeToolStatuses.values()].pop() ?? null : null,
+          job: job ? { title: job.title, status: job.status, since: job.sentAt, waiting: job.waiting ?? null, talk: !!job.talk } : null,
+          lines: await jobs.screen(id, 16),
+        };
+      }),
+    );
+    // The newest change in the project's own files: the page reloads its preview on it.
+    let stamp = 0;
+    const walk = (d: string, depth: number) => {
+      if (depth > 3) return;
+      let entries: fs.Dirent[] = [];
+      try {
+        entries = fs.readdirSync(d, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of entries) {
+        if (e.name.startsWith('.') || /^(node_modules|ai-diskussion)$/.test(e.name)) continue;
+        const full = path.join(d, e.name);
+        if (e.isDirectory()) walk(full, depth + 1);
+        else {
+          try {
+            stamp = Math.max(stamp, fs.statSync(full).mtimeMs);
+          } catch {
+            /* gone meanwhile */
+          }
+        }
+      }
+    };
+    walk(dir, 0);
+    const index = listDirectories([]).findIndex((d) => d.path === dir);
+    const hasPage = fs.existsSync(path.join(dir, 'index.html'));
+    reply.send({ coders, stamp, preview: index >= 0 && hasPage ? index : null });
   });
 
   // ── Preview: a project's files as a website ──

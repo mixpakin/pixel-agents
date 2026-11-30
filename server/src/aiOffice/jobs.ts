@@ -60,6 +60,8 @@ export interface Job {
   review?: JobReview;
   /** Part of a coders' discussion (discussion.ts): no undo point, own report. */
   discussion?: boolean;
+  /** A coder's turn in the project chat's team talk: text only, no undo point; its answer goes to the chat. */
+  talk?: string;
 }
 
 const FILE = 'ai-office-jobs.json';
@@ -259,6 +261,7 @@ export class JobTracker {
     text: string;
     project?: string;
     discussion?: boolean;
+    talk?: string;
   }): Promise<{ sent: boolean; queued?: boolean; snapshot?: string; gitNote?: string }> {
     const session = this.ptyManager?.get(input.agentId);
     if (!session || session.hasExited) return { sent: false };
@@ -278,7 +281,8 @@ export class JobTracker {
       status: 'queued',
       prompt,
       ...(input.discussion ? { discussion: true } : {}),
-      ...(!dir && !input.discussion ? { gitNote: 'Ingen ångra-punkt: uppgiften hör inte till ett projekt.' } : {}),
+      ...(input.talk ? { talk: input.talk } : {}),
+      ...(!dir && !input.discussion && !input.talk ? { gitNote: 'Ingen ångra-punkt: uppgiften hör inte till ett projekt.' } : {}),
     };
     this.jobs[input.taskId] = job;
     // One task at a time per terminal: a second one typed into a busy TUI
@@ -308,7 +312,7 @@ export class JobTracker {
     job.status = 'running';
     job.sentAt = Date.now();
     this.save();
-    if (job.project && !job.discussion) {
+    if (job.project && !job.discussion && !job.talk) {
       try {
         job.snapshot = await snapshot(job.project, `Före: ${job.title}`);
       } catch (err) {
@@ -442,6 +446,18 @@ export class JobTracker {
    * now: the screen rendered as text, frames and blank lines dropped.
    */
   /** The terminal's screen (and scrollback) as text lines, frames dropped. */
+  /** The coder's screen now: its last `n` lines with text (the live view). */
+  async screen(agentId: number, n = 18): Promise<string[]> {
+    return (await this.screenLines(agentId)).slice(-n);
+  }
+
+  /** The project's jobs now running or waiting, oldest first. */
+  activeIn(project: string): Job[] {
+    return Object.values(this.jobs)
+      .filter((j) => j.project === project && (j.status === 'running' || j.status === 'queued'))
+      .sort((a, b) => a.sentAt - b.sentAt);
+  }
+
   private async screenLines(agentId: number): Promise<string[]> {
     const session = this.ptyManager?.get(agentId);
     if (!session) return [];
