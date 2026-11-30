@@ -17,6 +17,11 @@ interface BuildState {
   target: { col: number; row: number } | null;
   pickMode?: PickMode;
   pick?: { area: PickRect | null; uid: string | null };
+  /** Freebuff's orders to the office's people, numbered so each is carried out once. */
+  orders?: {
+    seq: number;
+    list: Array<{ agentId: number; col?: number; row?: number; home?: boolean; holdSec?: number }>;
+  };
 }
 
 export function useOfficeBuilder(getOfficeState: () => OfficeState): void {
@@ -25,6 +30,7 @@ export function useOfficeBuilder(getOfficeState: () => OfficeState): void {
     const url = `/api/aioffice/build/state?token=${encodeURIComponent(serverToken)}`;
     let stopped = false;
     let building = false;
+    let ordersSeq: number | null = null;
     const load = async () => {
       try {
         const res = await fetch(url);
@@ -34,6 +40,17 @@ export function useOfficeBuilder(getOfficeState: () => OfficeState): void {
         if (!buildPick.dragging && s.pick) {
           buildPick.area = s.pick.area;
           buildPick.uid = s.pick.uid;
+        }
+        if (s.orders && s.orders.seq !== ordersSeq) {
+          // The first answer only says where the count is: old orders aren't replayed.
+          if (ordersSeq !== null) {
+            const os = getOfficeState();
+            for (const o of s.orders.list) {
+              if (o.home) os.sendHome(o.agentId);
+              else if (o.col !== undefined && o.row !== undefined) os.sendToTile(o.agentId, o.col, o.row, o.holdSec ?? 60);
+            }
+          }
+          ordersSeq = s.orders.seq;
         }
         // Quiet between builds: only tell the office when something changes.
         if (!s.target && !building) return;

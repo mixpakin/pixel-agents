@@ -8,6 +8,10 @@
  *   POST /api/aioffice/build/confirm | cancel | stop | undo
  */
 
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 
 import type { FurnitureAsset } from '../../../core/src/assets/manifestUtils.js';
@@ -39,6 +43,50 @@ import {
 import { writeLayoutToFile } from '../layoutPersistence.js';
 import { coderOf } from './coders.js';
 import { readLayout } from './projectRooms.js';
+import { SERVER_JSON_DIR } from '../constants.js';
+import { writeJsonAtomic } from '../jsonFileWatcher.js';
+
+/** How much Freebuff asks: always, before big things (shrinking, tearing down), or never (the chat AI decides). */
+export type AskMode = 'always' | 'big' | 'never';
+const SETTINGS_FILE = () => path.join(os.homedir(), SERVER_JSON_DIR, 'ai-office-builder.json');
+function loadAskMode(): AskMode {
+  try {
+    const raw = JSON.parse(fs.readFileSync(SETTINGS_FILE(), 'utf-8')) as { ask?: unknown };
+    return raw.ask === 'always' || raw.ask === 'never' ? raw.ask : 'big';
+  } catch {
+    return 'big';
+  }
+}
+
+/** An order to the office's people: who and where ("alla", names; "hem", a room, a thing, "här"). */
+/** Whole words (å, ä, ö count as letters, which `\b` doesn't know). */
+const words = (re: string) => new RegExp(`(?<![\\p{L}\\d])(?:${re})(?![\\p{L}\\d])`, 'u');
+
+export function parseOrder(text: string, people: Array<{ id: number; name: string }>): { who: number[] | 'all'; where: string } | null {
+  const lower = text.toLowerCase();
+  // Building words win: "flytta soffan", "lägg till alla växter" are for the builder.
+  if (words('lägg|ställ|sätt|köp|ta bort|släng|riv|tapet|golv|måla|skapa|rita|bygg').test(lower)) return null;
+  const everyone = words('alla|allihop|allihopa|hela kontoret|alla anställda|everyone').test(lower);
+  const named = people.filter((p) => {
+    const first = p.name.toLowerCase().split(/[\s·-]+/)[0];
+    return first.length >= 3 && words(first.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).test(lower);
+  });
+  if (!everyone && !named.length) return null;
+  if (!words('samla|skicka|gå|går|spring|kalla|be|låt|till|fika|lunch|rast|möte|tillbaka|hem|kom').test(lower)) return null;
+  let where = '';
+  if (/sina platser|sin plats|tillbaka|jobba|sina skrivbord|sitt skrivbord/.test(lower) || words('hem').test(lower)) where = 'hem';
+  else if (/fika|kaffe/.test(lower)) where = 'kaffe';
+  else if (/lunch|rast|vila|soffa/.test(lower)) where = 'soffa';
+  else if (words('här|hit|dit|där').test(lower)) where = 'här';
+  else {
+    const m = /(?<![\p{L}])till\s+(?:det\s+|den\s+)?([\p{L}\d_ -]+)/u.exec(lower);
+    const inRoom = /(?<![\p{L}])i\s+([\p{L}\d_ -]+)/u.exec(lower);
+    if (m) where = m[1].trim();
+    else if (inRoom) where = inRoom[1].trim();
+    else if (/möte/.test(lower)) where = 'möte';
+  }
+  return { who: everyone ? 'all' : named.map((p) => p.id), where };
+}
 
 type Guard = (request: FastifyRequest, reply: FastifyReply) => boolean;
 
@@ -56,6 +104,7 @@ export type BuildAction =
   | { do: 'rotate'; uid: string }
   | { do: 'delete'; uid: string }
   | { do: 'replace'; uid: string; item: string }
+  | { do: 'gather'; who: string[]; where: string }
   | { do: 'buildroom'; wall?: string; floor?: string }
   | { do: 'clear' };
 
@@ -176,6 +225,64 @@ export function registerBuildRoutes(
     if (ui.tool === 'change') return ui.moving ? 'move' : 'thing';
     return ui.tool === 'create' ? null : 'area';
   };
+  let askMode: AskMode = loadAskMode();
+  const orders: { seq: number; list: Array<{ agentId: number; col?: number; row?: number; home?: boolean; holdSec?: number }> } = { seq: 0, list: [] };
+  /** The office's people Freebuff can send places (not sub-agents). */
+  const people = (): Array<{ id: number; name: string }> => {
+    const out: Array<{ id: number; name: string }> = [];
+    for (const [id, agent] of store) {
+      if (agent.leadAgentId !== undefined) continue;
+      out.push({ id, name: agent.agentName ?? `Agent ${id}` });
+    }
+    return out;
+  };
+  /** Send people somewhere: home, a room, a thing, or the marked area. */
+  const giveOrder = (who: number[] | 'all', whereWord: string, here: Where): void => {
+    const crowd = people().filter((p) => who === 'all' || who.includes(p.id));
+    if (!crowd.length) {
+      runner.say('Freebuff', 'Vilka menar du? Jag hittar ingen med det namnet i kontoret.');
+      return;
+    }
+    const names = who === 'all' ? 'Alla' : crowd.map((p) => p.name).join(' och ');
+    if (whereWord === 'hem') {
+      orders.list = crowd.map((p) => ({ agentId: p.id, home: true }));
+      orders.seq++;
+      runner.say('Freebuff', `${names} – tillbaka till era platser! 🪑`);
+      return;
+    }
+    let target: Rect | null = null;
+    let label = '';
+    const w = whereWord.trim().toLowerCase();
+    if (w === 'här' || (!w && typeof here === 'object')) {
+      target = typeof here === 'object' ? here : null;
+      label = 'hit';
+      if (!target) {
+        runner.say('Freebuff', 'Vart ska de gå? Markera ett område i kontoret, eller säg ett rum eller en sak (t.ex. "till soffan").');
+        return;
+      }
+    } else if (w) {
+      const room = builder.rooms().find((r) => w.includes(r.name.toLowerCase()) || r.name.toLowerCase().includes(w));
+      if (room) {
+        target = builder.floorOf(room.id);
+        label = `till ${room.name}`;
+      } else {
+        const word = w === 'kaffe' ? 'kaffe' : w === 'möte' ? 'whiteboard' : w;
+        const thing = builder.thingRect(word, typeof here === 'object' ? here : undefined) ?? (w === 'kaffe' ? builder.thingRect('soffbord') : w === 'möte' ? builder.thingRect('bord') : null);
+        if (thing) {
+          target = thing.rect;
+          label = `till ${thing.label.toLowerCase()}`;
+        }
+      }
+    }
+    if (!target) {
+      runner.say('Freebuff', `Vart menar du${w ? ` med "${whereWord}"` : ''}? Säg ett rum (${builder.rooms().map((r) => r.name).join(', ')}), en sak (soffan, kaffet, whiteboarden) eller markera ett område.`);
+      return;
+    }
+    const spots = builder.spotsNear(target, crowd.length);
+    orders.list = crowd.map((p, i) => ({ agentId: p.id, ...(spots[i] ?? spots[spots.length - 1] ?? { col: target!.col, row: target!.row }), holdSec: w === 'möte' ? 180 : 90 }));
+    orders.seq++;
+    runner.say('Freebuff', `${names} ${label}! ${crowd.length > 1 ? `${crowd.length} personer på väg.` : 'På väg.'} (De som får ett jobb går tillbaka och jobbar.)`);
+  };
   /** The last search Freebuff answered: the page filters its catalog by it. */
   let lastSearch = '';
   const searchOffers = (q: string) => {
@@ -284,6 +391,13 @@ export function registerBuildRoutes(
   const run = (actions: BuildAction[], room: Where, text: string): Where => {
     const { room: endRoom, makers: list } = makers(actions, room);
     for (const a of actions) {
+      if (a.do !== 'gather') continue;
+      const ids = (a.who ?? []).some((w) => /^(alla|all)$/i.test(w))
+        ? 'all'
+        : people().filter((p) => (a.who ?? []).some((w) => p.name.toLowerCase().startsWith(String(w).toLowerCase().split(/[\s-]+/)[0]))).map((p) => p.id);
+      giveOrder(ids, a.where ?? '', room);
+    }
+    for (const a of actions) {
       if (a.do !== 'search') continue;
       const hits = searchOffers(a.q);
       runner.say(
@@ -294,16 +408,19 @@ export function registerBuildRoutes(
       );
       lastSearch = a.q;
     }
-    // Check the first plan now: a shrink or a big removal asks first.
-    for (const m of list) {
-      const p = m();
-      if ('error' in p) continue;
-      if (p.confirm) {
-        pending = { actions, room, text };
-        runner.say('Freebuff', p.confirm);
-        return endRoom;
+    // Check the first plan now: a shrink or a big removal asks first ("always": everything does;
+    // "never": the chat AI decides and nothing waits for you).
+    if (askMode !== 'never') {
+      for (const m of list) {
+        const p = m();
+        if ('error' in p) continue;
+        if (p.confirm || askMode === 'always') {
+          pending = { actions, room, text };
+          runner.say('Freebuff', p.confirm ?? `${p.reply.replace(/^(Okej|Kommer|Fixar|Snyggt val|Kul)!?\s*/, '')} Ska jag sätta igång?`);
+          return endRoom;
+        }
+        break;
       }
-      break;
     }
     for (const m of list) runner.start(m);
     if (!list.length && actions.some((a) => a.do === 'room') && !actions.some((a) => a.do === 'search' || a.do === 'create')) runner.say('Freebuff', 'Okej, jag jobbar i det rummet nu.');
@@ -425,6 +542,8 @@ export function registerBuildRoutes(
       '{"do":"create","desc":"beskrivning av en ny sak","count":1-4}  (när katalogen saknar det VD:n vill ha – den ritas som pixelkonst)',
       '{"do":"buildroom","wall":"färg","floor":"färg"}  (bygg ett rum i det markerade området)',
       '{"do":"clear"}  (riv allt i det markerade området)',
+      '{"do":"gather","who":["alla" eller namn],"where":"hem | här | rumsnamn | sak (soffa, kaffe, whiteboard)"}  (skicka kontorets personer någonstans)',
+      `Personer i kontoret: ${people().map((p) => p.name).join(', ') || 'inga'}.`,
       `Färgnamn: ${WALL_PRESETS.map((p) => p.name).join(', ')} (eller #hex).`,
       `Möbler (ID = namn): ${catalog().offers.map((o) => `${o.id} = ${o.label}`).join('; ')}`,
       `Rum: ${rooms.map((r) => { const i = OfficeBuilder.inner(r); return `${r.name} (${i.w}×${i.h})`; }).join(', ')}`,
@@ -434,7 +553,9 @@ export function registerBuildRoutes(
           ? `VD:n tittar på ${room.name}, ${inner.w}×${inner.h} rutor, med: ${builder.contents(room.id).join(', ') || 'inget'}.`
           : '',
       'Är det bara prat eller en fråga: tom actions-lista och ett kort svar. Gör inte mer än VD:n bad om.',
-      'Är du OSÄKER på vad VD:n menar (vilket rum, vilken sak, vilken färg, hur många): gissa inte – ställ EN kort fråga i "svar" (gärna med 2-3 alternativ) och lämna actions tom.',
+      askMode === 'never'
+        ? 'VD:n vill att du BESTÄMMER själv: är något oklart, välj det som passar bäst och säg kort vad du valde.'
+        : 'Är du OSÄKER på vad VD:n menar (vilket rum, vilken sak, vilken färg, hur många): gissa inte – ställ EN kort fråga i "svar" (gärna med 2-3 alternativ) och lämna actions tom.',
       'Ta bort: item "vägg" = allt på väggarna (tavlor, klockor), "allt" = allt i området.',
     ].join('\n');
     const res = await deps.ask(system, text);
@@ -481,7 +602,31 @@ export function registerBuildRoutes(
       searchHits: lastSearch ? searchOffers(lastSearch).map((o) => o.id) : [],
       pick,
       moving: ui.moving,
+      ask: askMode,
+      people: people().map((p) => p.name),
     });
+  });
+
+  // How much Freebuff asks: { ask: 'always' | 'big' | 'never' }
+  app.post('/api/aioffice/build/settings', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const a = body(request).ask;
+    if (a !== 'always' && a !== 'big' && a !== 'never') return reply.code(400).send({ error: 'okänt val' });
+    askMode = a;
+    writeJsonAtomic(SETTINGS_FILE(), { ask: a });
+    runner.say('Freebuff', a === 'always' ? 'Okej, jag frågar dig innan allt jag bygger.' : a === 'never' ? 'Okej! Jag och chefens AI bestämmer själva – du kan alltid ångra.' : 'Okej, jag frågar bara innan stora saker (riva, krympa, ta bort mycket).');
+    reply.send({ ok: true, ask: a });
+  });
+
+  // People: { who: ['alla'] | names, where } — the page's buttons (alla till sina platser …)
+  app.post('/api/aioffice/build/order', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const b = body(request);
+    const { where } = whereOf(b);
+    const who = Array.isArray(b.who) ? b.who.map(String) : ['alla'];
+    runner.say('VD', typeof b.say === 'string' ? b.say : 'Order');
+    run([{ do: 'gather', who, where: typeof b.where === 'string' ? b.where : '' }], where, '');
+    reply.send({ ok: true });
   });
 
   // HQ's heartbeat: the tool it shows (and whether "Flytta" waits for a spot).
@@ -554,7 +699,7 @@ export function registerBuildRoutes(
 
   app.get('/api/aioffice/build/state', async (request, reply) => {
     if (!privileged(request, reply)) return;
-    reply.send({ agentId: builderAgent()?.id ?? null, target: runner.target, pickMode: pickMode(), pick: { area: pick.area, uid: pick.uid } });
+    reply.send({ agentId: builderAgent()?.id ?? null, target: runner.target, pickMode: pickMode(), pick: { area: pick.area, uid: pick.uid }, orders });
   });
 
   app.post('/api/aioffice/build/say', async (request, reply) => {
@@ -579,6 +724,11 @@ export function registerBuildRoutes(
     lastSearch = '';
     if (thinking) {
       runner.say('Freebuff', 'Vänta lite, jag håller fortfarande på med förra grejen!');
+      return reply.send({ ok: true, room });
+    }
+    const order = parseOrder(text, people());
+    if (order) {
+      giveOrder(order.who, order.where, where);
       return reply.send({ ok: true, room });
     }
     const names = builder.rooms().map((r) => r.name);

@@ -211,6 +211,13 @@ body.embed #bMap.hidden-map { display: none; }
       <span class="hint">Rum:</span>
       <select id="bRoom" aria-label="Rum att bygga i"></select>
       <button type="button" id="bUndo" title="Ta tillbaka det senaste bygget – allt blir som innan">↶ Ångra</button>
+      <label class="hint">Freebuff frågar:
+        <select id="bAsk" aria-label="Hur mycket Freebuff frågar">
+          <option value="always">Alltid innan han bygger</option>
+          <option value="big">Bara vid stora saker</option>
+          <option value="never">Aldrig – AI:n bestämmer</option>
+        </select>
+      </label>
       <span class="hint" id="bWho"></span>
     </div>
     <div class="box" id="bJob" style="display:none">
@@ -231,6 +238,22 @@ body.embed #bMap.hidden-map { display: none; }
           <button type="button" data-tool="floor">🟫<span>Golv</span></button>
           <button type="button" data-tool="room">📐<span>Rum &amp; storlek</span></button>
           <button type="button" data-tool="create">✨<span>Skapa ny sak</span></button>
+          <button type="button" data-tool="people">👥<span>Personer</span></button>
+        </div>
+        <div class="panel" id="bPanel-people">
+          <div class="tip">Freebuff skickar kontorets personer dit du vill. De stannar en stund – den som får ett jobb går tillbaka till sitt skrivbord.</div>
+          <div class="row">
+            <span class="hint">Vem:</span>
+            <select id="bWhoSel" aria-label="Vem som ska gå"></select>
+          </div>
+          <div class="row">
+            <button type="button" class="big" data-go="kaffe">☕ Fika</button>
+            <button type="button" class="big" data-go="soffa">🛋️ Vila i soffan</button>
+            <button type="button" class="big" data-go="whiteboard">📋 Möte vid whiteboarden</button>
+            <button type="button" class="big" data-go="här">📍 Till det markerade</button>
+            <button type="button" class="big primary" data-go="hem">🪑 Tillbaka till platserna</button>
+          </div>
+          <div class="hint">Eller skriv i chatten: "samla alla i test", "skicka Claude till soffan", "alla till sina platser".</div>
         </div>
         <div class="panel" id="bPanel-things">
           <div class="tip">Tryck på en bild så ställer Freebuff in den. Vill du välja plats: dra först en ruta på kartan nedanför.</div>
@@ -1731,6 +1754,14 @@ body.embed #bMap.hidden-map { display: none; }
       $('bJobBar').style.width = `${Math.round((job.done / Math.max(1, job.total)) * 100)}%`;
     }
     $('bUndo').disabled = !build.canUndo;
+    if (build.ask && !editing($('bAsk').parentNode)) $('bAsk').value = build.ask;
+    const peopleKey = (build.people || []).join('|');
+    if (buildKeys.people !== peopleKey && !editing($('bPanel-people'))) {
+      buildKeys.people = peopleKey;
+      const keep = $('bWhoSel').value || 'alla';
+      $('bWhoSel').replaceChildren(el('option', { value: 'alla' }, 'Alla'), ...(build.people || []).map((n) => el('option', { value: n }, n)));
+      $('bWhoSel').value = [...$('bWhoSel').options].some((o) => o.value === keep) ? keep : 'alla';
+    }
     $('bPending').style.display = build.pending ? '' : 'none';
     if (build.pending) {
       const last = [...(build.log || [])].reverse().find((e) => e.from !== 'VD');
@@ -1828,6 +1859,13 @@ body.embed #bMap.hidden-map { display: none; }
       $('bSelName').textContent = f.label;
       $('bSelMove').classList.toggle('primary', moving);
     }
+  }
+  $('bAsk').addEventListener('change', () => buildSend('/api/aioffice/build/settings', { ask: $('bAsk').value }));
+  for (const b of document.querySelectorAll('#bPanel-people [data-go]')) {
+    b.addEventListener('click', () => {
+      const who = $('bWhoSel').value;
+      buildSend('/api/aioffice/build/order', { room: buildRoom, area: buildArea, who: [who], where: b.dataset.go, say: `${who === 'alla' ? 'Alla' : who}: ${b.textContent.trim()}` });
+    });
   }
   $('bSelMove').addEventListener('click', () => { moving = !moving; renderSelection(); sendUi(); });
   $('bSelRotate').addEventListener('click', () => selected && buildDo({ do: 'rotate', uid: selected }, null));

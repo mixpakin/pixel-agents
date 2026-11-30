@@ -821,6 +821,34 @@ export class OfficeState {
     }
   }
 
+  /**
+   * AI Office: Freebuff's order — walk to (col, row), or the closest free tile to it,
+   * and stay there `holdSec` (an agent that starts working still goes to its desk).
+   */
+  sendToTile(agentId: number, col: number, row: number, holdSec: number): void {
+    const ch = this.characters.get(agentId);
+    if (!ch || ch.isSubagent || ch.building || ch.matrixEffect) return;
+    const target = isWalkable(col, row, this.tileMap, this.blockedTiles)
+      ? { col, row }
+      : this.closestTile(this.takenTiles({ except: ch.id, destinations: true }), ringsAround({ col, row }));
+    if (!target) return;
+    ch.holdSec = holdSec;
+    if (ch.state === CharacterState.TYPE) ch.seatTimer = 0;
+    if (target.col === ch.tileCol && target.row === ch.tileRow) {
+      ch.state = CharacterState.IDLE;
+      return;
+    }
+    if (!this.walkToTile(agentId, target.col, target.row)) ch.holdSec = 0;
+  }
+
+  /** AI Office: back to its own seat (Freebuff's "alla till sina platser"). */
+  sendHome(agentId: number): void {
+    const ch = this.characters.get(agentId);
+    if (!ch || ch.isSubagent || ch.building) return;
+    ch.holdSec = 0;
+    this.sendToSeat(agentId);
+  }
+
   /** Walk an agent to an arbitrary walkable tile (right-click command) */
   walkToTile(agentId: number, col: number, row: number): boolean {
     const ch = this.characters.get(agentId);

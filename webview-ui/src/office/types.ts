@@ -224,6 +224,8 @@ export interface Character extends Blinker {
   seatTimer: number;
   /** Whether this character represents a sub-agent (spawned by Task tool) */
   isSubagent: boolean;
+  /** AI Office: sent somewhere by Freebuff ("samla alla i mötesrummet"): stays put this long (s). */
+  holdSec?: number;
   /** AI Office: Freebuff building the office (walks to each piece, works there). */
   building?: { col: number; row: number } | null;
   /** A helper's time since its last tool call ended (0 while working). */

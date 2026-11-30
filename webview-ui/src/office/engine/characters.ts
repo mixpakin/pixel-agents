@@ -166,6 +166,11 @@ export function updateCharacter(
         }
         break;
       }
+      // Sent somewhere by Freebuff: stay there a while before wandering again.
+      if (ch.holdSec && ch.holdSec > 0) {
+        ch.holdSec -= dt;
+        break;
+      }
       // Countdown wander timer
       ch.wanderTimer -= dt;
       if (ch.wanderTimer <= 0) {

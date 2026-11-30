@@ -875,6 +875,50 @@ export class OfficeBuilder {
     };
   }
 
+  // ── Where people can stand (Freebuff sends the office's people places) ──
+
+  /** The floor inside a room (or the whole marked area). */
+  floorOf(where: Where): Rect | null {
+    const room = this.room(where);
+    if (!room) return null;
+    return room.marked ? room.rect : { col: room.rect.col + 1, row: room.rect.row + 1, w: room.rect.w - 2, h: room.rect.h - 1 };
+  }
+
+  /** The footprint of the thing a word names ("soffan", "kaffe"), the one in `prefer` first. */
+  thingRect(word: string, prefer?: Where): { rect: Rect; label: string } | null {
+    const l = readLayout();
+    if (!l) return null;
+    const w = word.toLowerCase();
+    const offer = this.catalog().find(w);
+    const want = (offer?.id ?? w).toUpperCase().split('_')[0];
+    const hits = l.furniture.filter((f) => baseType(f.type).startsWith(want) || this.catalog().label(f.type).toLowerCase().includes(w));
+    if (!hits.length) return null;
+    const area = prefer ? this.room(prefer)?.rect : undefined;
+    const f = (area && hits.find((h) => inRect(area, h.col, h.row))) || hits[0];
+    const d = this.catalog().def(f.type);
+    return { rect: { col: f.col, row: f.row, w: d?.w ?? 1, h: d?.h ?? 1 }, label: this.catalog().label(f.type) };
+  }
+
+  /** `n` free floor tiles in or round `target`, closest first. */
+  spotsNear(target: Rect, n: number): Array<{ col: number; row: number }> {
+    const l = readLayout();
+    if (!l || n <= 0) return [];
+    const occ = this.occupancy(l).floor;
+    const cx = target.col + (target.w - 1) / 2;
+    const cy = target.row + (target.h - 1) / 2;
+    const out: Array<{ col: number; row: number; d: number }> = [];
+    const pad = 6;
+    for (let r = target.row - pad; r < target.row + target.h + pad; r++) {
+      for (let c = target.col - pad; c < target.col + target.w + pad; c++) {
+        if (!isFloor(tile(l, c, r)) || occ.has(`${c},${r}`)) continue;
+        const inside = inRect(target, c, r) ? 0 : 100;
+        out.push({ col: c, row: r, d: inside + Math.abs(c - cx) + Math.abs(r - cy) });
+      }
+    }
+    out.sort((a, b) => a.d - b.d);
+    return out.slice(0, n).map(({ col, row }) => ({ col, row }));
+  }
+
   /** The room's things, for the chat AI (and the page). */
   contents(roomId: Where): string[] {
     const l = readLayout();
