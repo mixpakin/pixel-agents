@@ -838,7 +838,16 @@ export class OfficeState {
       ch.state = CharacterState.IDLE;
       return;
     }
-    if (!this.walkToTile(agentId, target.col, target.row)) ch.holdSec = 0;
+    if (this.walkToTile(agentId, target.col, target.row)) return;
+    // No way there (a room not joined to this one): hop over, like the builder.
+    ch.tileCol = target.col;
+    ch.tileRow = target.row;
+    ch.x = target.col * TILE_SIZE + TILE_SIZE / 2;
+    ch.y = target.row * TILE_SIZE + TILE_SIZE / 2;
+    ch.path = [];
+    ch.moveProgress = 0;
+    ch.state = CharacterState.IDLE;
+    startMatrixEffect(ch, 'spawn');
   }
 
   /** AI Office: back to its own seat (Freebuff's "alla till sina platser"). */

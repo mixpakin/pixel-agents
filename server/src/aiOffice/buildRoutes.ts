@@ -274,6 +274,15 @@ export function registerBuildRoutes(
         }
       }
     }
+    // Coffee, a rest or a meeting with nothing of the sort in the office: the middle of Kontoret.
+    if (!target && /^(kaffe|soffa|möte|whiteboard)$/.test(w)) {
+      const main = builder.floorOf('kontoret');
+      if (main) {
+        target = { col: main.col + Math.floor(main.w / 2) - 1, row: main.row + Math.floor(main.h / 2) - 1, w: 3, h: 3 };
+        const what = w === 'kaffe' ? 'kaffe' : w === 'soffa' ? 'soffa' : 'whiteboard';
+        label = `till mitten av Kontoret (det finns ingen ${what} – säg "lägg till ${what === 'kaffe' ? 'soffbord och kaffekopp' : what}" så fixar jag det)`;
+      }
+    }
     if (!target) {
       runner.say('Freebuff', `Vart menar du${w ? ` med "${whereWord}"` : ''}? Säg ett rum (${builder.rooms().map((r) => r.name).join(', ')}), en sak (soffan, kaffet, whiteboarden) eller markera ett område.`);
       return;
