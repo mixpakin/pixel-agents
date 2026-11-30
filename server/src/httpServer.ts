@@ -438,7 +438,9 @@ function registerWhiteboardRoutes(
       }
     };
     try {
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 300 });
+      // Async: the sync version retries by blocking the whole server (it
+      // froze for minutes on a locked folder).
+      await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     } catch (err) {
       bringBack();
       reply.send({
