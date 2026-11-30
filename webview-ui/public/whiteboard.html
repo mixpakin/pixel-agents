@@ -413,7 +413,10 @@ details.more[open] > summary { margin-bottom: 8px; }
     </div>
     <div class="box" id="pcAutoBox" style="display:none">
       <h3 id="pcAutoTitle">Autopilot</h3>
-      <div class="staff" id="pcAutoParts"></div>
+      <details id="pcAutoPartsBox" open>
+        <summary id="pcAutoPartsSum">Delarna</summary>
+        <div class="staff" id="pcAutoParts"></div>
+      </details>
       <div class="hint" id="pcAutoAdding" style="display:none"></div>
       <details id="pcAutoLogBox">
         <summary>📜 Logg – vad autopiloten gjort</summary>
@@ -921,6 +924,13 @@ details.more[open] > summary { margin-bottom: 8px; }
     $('pcAutoPause').style.display = a.status === 'building' ? '' : 'none';
     $('pcAutoResume').style.display = (a.status === 'paused' || a.status === 'stopped') && a.parts.some((p) => p.status === 'todo') ? '' : 'none';
     $('pcAutoPreview').style.display = ['building', 'paused', 'done'].includes(a.status) ? '' : 'none';
+    // Done: the parts fold away (the chat comes up); a new status unfolds them.
+    const doneCount = a.parts.filter((p) => p.status === 'done').length;
+    $('pcAutoPartsSum').textContent = `Delarna (${doneCount} av ${a.parts.length} klara)`;
+    if ($('pcAutoPartsBox').dataset.status !== a.status) {
+      $('pcAutoPartsBox').dataset.status = a.status;
+      $('pcAutoPartsBox').open = a.status !== 'done';
+    }
     $('pcAutoAdding').style.display = a.adding ? '' : 'none';
     const active = ['planning', 'approve', 'building', 'paused'].includes(a.status);
     $('pcBuild').textContent = active ? '🚀 Lägg till i bygget' : '🚀 Bygg';
