@@ -160,6 +160,8 @@ export class JobTracker {
   constructor(
     private readonly store: AgentStateStore,
     private readonly ptyManager: TerminalSessions | undefined,
+    /** A job just finished (its report is written). */
+    private readonly onFinish?: (job: Job) => void,
   ) {
     this.load();
     this.timer = setInterval(() => this.tick(), TICK_MS);
@@ -283,6 +285,11 @@ export class JobTracker {
       job.status = 'done';
       job.finishedAt = Date.now();
       this.save();
+      try {
+        this.onFinish?.(job);
+      } catch (err) {
+        console.error('[Pixel Agents] AI Office job report failed:', err);
+      }
     } finally {
       this.finishing.delete(job.taskId);
     }

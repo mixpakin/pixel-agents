@@ -42,11 +42,21 @@ export function registerAiOfficeRoutes(
   },
 ): void {
   const { store, runtime, ptyManager, privileged } = deps;
-  const jobs = new JobTracker(store, ptyManager);
-  app.addHook('onClose', async () => jobs.dispose());
   const roster = new StaffRoster(store, runtime, ptyManager);
   roster.seatAll();
   const chat = new AiOfficeChat(roster, runtime, store, ptyManager);
+  const coderName = (agentId: number) => store.get(agentId)?.agentName || `Kodare #${agentId}`;
+  // A coder's finished job is reported in its project's chat.
+  const jobs = new JobTracker(store, ptyManager, (job) => {
+    if (!job.project) return;
+    const parts = [
+      `Klar med "${job.title}".`,
+      job.summary ? job.summary : '',
+      job.files ? `Ändrade filer:\n${job.files}` : '',
+    ].filter(Boolean);
+    chat.projectNote(job.project, coderName(job.agentId), parts.join('\n\n'));
+  });
+  app.addHook('onClose', async () => jobs.dispose());
 
   app.get('/api/aioffice', async (request, reply) => {
     if (!privileged(request, reply)) return;
@@ -115,15 +125,18 @@ export function registerAiOfficeRoutes(
       reply.code(400).send({ error: 'taskId, agentId och text behövs' });
       return;
     }
-    reply.send(
-      await jobs.send({
-        taskId: b.taskId.slice(0, 64),
-        agentId: b.agentId,
-        title: typeof b.title === 'string' ? b.title : b.text,
-        text: b.text.slice(0, 6000),
-        project: typeof b.project === 'string' ? b.project : undefined,
-      }),
-    );
+    const result = await jobs.send({
+      taskId: b.taskId.slice(0, 64),
+      agentId: b.agentId,
+      title: typeof b.title === 'string' ? b.title : b.text,
+      text: b.text.slice(0, 6000),
+      project: typeof b.project === 'string' ? b.project : undefined,
+    });
+    const dir = knownProject(b.project);
+    if (result.sent && dir) {
+      chat.projectNote(dir, 'System', `Uppgift skickad till ${coderName(b.agentId)}: ${typeof b.title === 'string' ? b.title : b.text}`);
+    }
+    reply.send(result);
   });
 
   app.post<{ Params: { id: string } }>('/api/aioffice/job/:id/undo', async (request, reply) => {
@@ -163,6 +176,66 @@ export function registerAiOfficeRoutes(
     const by = loadStaff().find((m) => m.id === staffId)?.name ?? 'Granskare';
     jobs.setReview(job.taskId, { by, text: answer.text, at: Date.now() });
     reply.send({ ok: true });
+  });
+
+  // ── Project chat: the VD, the project's chat AIs and the coders' reports ──
+  app.get<{ Querystring: { project?: string } }>('/api/aioffice/project/chat', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const dir = knownProject(request.query.project);
+    if (!dir) {
+      reply.code(404).send({ error: 'okänt projekt' });
+      return;
+    }
+    reply.send({ log: chat.projectLog(dir), busy: chat.projectBusy(dir) });
+  });
+
+  app.post('/api/aioffice/project/chat', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const b = body(request);
+    const dir = knownProject(b.project);
+    const text = typeof b.text === 'string' ? b.text.trim() : '';
+    if (!dir || !text) {
+      reply.code(400).send({ error: 'projekt och text behövs' });
+      return;
+    }
+    const projectName = listDirectories([]).find((d) => d.path === dir)?.name ?? path.basename(dir);
+    // Who works on the project: the names in its organisation, else everyone.
+    const teamNames = new Set(
+      (loadOrg()[dir] ?? []).flat().map((n) => n.toLowerCase()),
+    );
+    const inTeam = (name: string | undefined) => teamNames.size === 0 || (!!name && teamNames.has(name.toLowerCase()));
+    const chatters = chat.participants().filter((m) => inTeam(m.name));
+    const coders = whiteboardAgents(store, ptyManager).filter(
+      (a) => a.canSend && a.agentName && !loadStaff().some((m) => roster.agentIdOf(m.id) === a.id),
+    );
+    // "@Namn ..." — a chat AI answers; a coder gets the message typed into its terminal.
+    const mentions = [...text.matchAll(/@([\p{L}\p{N}_-]+)/gu)].map((m) => m[1].toLowerCase());
+    const named = (name: string) => mentions.some((m) => name.toLowerCase().startsWith(m));
+    const toCoders = coders.filter((a) => named(a.agentName!));
+    const toChatters = chatters.filter((m) => named(m.name));
+    const answerers = mentions.length ? toChatters : chatters;
+    const result = chat.projectSay(dir, projectName, text, answerers, readBrief(dir));
+    const clean = text.replace(/@([\p{L}\p{N}_-]+)\s*:?/gu, '').trim() || text;
+    for (const coder of toCoders) {
+      const sent = await jobs.send({
+        taskId: `pc-${Date.now().toString(36)}-${coder.id}`,
+        agentId: coder.id,
+        title: clean.slice(0, 200),
+        text: clean,
+        project: dir,
+      });
+      chat.projectNote(
+        dir,
+        'System',
+        sent.sent
+          ? `Skickat till ${coder.agentName}s terminal – rapporten kommer hit när den är klar.${sent.gitNote ? ` (${sent.gitNote})` : ''}`
+          : `${coder.agentName} kunde inte ta emot (ingen terminal).`,
+      );
+    }
+    if (mentions.length && toCoders.length === 0 && toChatters.length === 0) {
+      chat.projectNote(dir, 'System', 'Ingen i projektet heter så. Skriv @ och början av namnet, t.ex. @Claude eller @Nvidia.');
+    }
+    reply.code(result.ok ? 200 : 400).send(result);
   });
 
   // ── Project brief (PROJEKT.md in the project folder) ──

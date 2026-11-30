@@ -36,7 +36,7 @@ import {
 } from './usageLimits.js';
 import { CLAUDE_PRO_MODEL, rememberCoder } from './aiOffice/coders.js';
 import { registerAiOfficeRoutes } from './aiOffice/routes.js';
-import { listDirectories, saveUserDirectory } from './directories.js';
+import { listDirectories, removeUserDirectory, saveUserDirectory } from './directories.js';
 import { isTerminalCli, launchCliAgent } from './terminal/cliAgentLauncher.js';
 import { launchStandaloneAgent } from './terminal/standaloneAgentLauncher.js';
 import {
@@ -332,6 +332,24 @@ function registerWhiteboardRoutes(
     }
     options.store.broadcast({ type: 'directoriesLoaded', directories: listDirectories([]) });
     reply.send({ ok: true, path: dir });
+  });
+
+  // Remove a project from the office (the list only: its folder and files stay).
+  //   POST /api/office/project/remove { path } → { ok }
+  app.post<{ Body: unknown }>('/api/office/project/remove', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const raw = (request.body as { path?: unknown } | null)?.path;
+    if (typeof raw !== 'string' || !listDirectories([]).some((d) => d.path === raw)) {
+      reply.code(400).send({ ok: false, reason: 'okänt projekt' });
+      return;
+    }
+    const result = removeUserDirectory(raw);
+    if (!result.ok) {
+      reply.send({ ok: false, reason: result.reason });
+      return;
+    }
+    options.store.broadcast({ type: 'directoriesLoaded', directories: listDirectories([]) });
+    reply.send({ ok: true });
   });
 
   // Hire: start an AI in an office terminal, in one of the Directories.

@@ -59,7 +59,9 @@ export interface ChatEntry {
   staffId?: string;
   text: string;
   /** 'dm' = a private chat between the VD and one employee (staffId). */
-  kind: 'chat' | 'meeting' | 'system' | 'dm';
+  kind: 'chat' | 'meeting' | 'system' | 'dm' | 'project';
+  /** 'project': the project (its folder path) the entry belongs to. */
+  project?: string;
 }
 
 export interface MeetingIdea {
@@ -198,8 +200,22 @@ export class AiOfficeChat {
     }
   }
 
-  private add(from: string, text: string, kind: ChatEntry['kind'], staffId?: string): ChatEntry {
-    const entry: ChatEntry = { id: this.nextId++, at: Date.now(), from, text, kind, ...(staffId ? { staffId } : {}) };
+  private add(
+    from: string,
+    text: string,
+    kind: ChatEntry['kind'],
+    staffId?: string,
+    project?: string,
+  ): ChatEntry {
+    const entry: ChatEntry = {
+      id: this.nextId++,
+      at: Date.now(),
+      from,
+      text,
+      kind,
+      ...(staffId ? { staffId } : {}),
+      ...(project ? { project } : {}),
+    };
     this.log.push(entry);
     if (this.log.length > MAX_LOG) this.log.splice(0, this.log.length - MAX_LOG);
     this.save();
@@ -291,7 +307,7 @@ export class AiOfficeChat {
     messages: ChatMessage[],
     run: { calls: number; abort: AbortController },
     maxTokens = 400,
-    errorIn: { kind: ChatEntry['kind']; staffId?: string } = { kind: 'system' },
+    errorIn: { kind: ChatEntry['kind']; staffId?: string; project?: string } = { kind: 'system' },
   ): Promise<string | null> {
     if (run.calls >= this.settings.maxCalls) return null;
     const target = targetFor(member);
@@ -311,6 +327,7 @@ export class AiOfficeChat {
         `${member.name} kunde inte svara: ${err instanceof Error ? err.message : String(err)}`,
         errorIn.kind,
         errorIn.staffId,
+        errorIn.project,
       );
       return null;
     }
@@ -365,6 +382,79 @@ export class AiOfficeChat {
       'system',
     );
     return true;
+  }
+
+  // ── Project chat ────────────────────────────────────────────
+
+  /** The project's chat: what was asked, what the coders reported. */
+  projectLog(project: string, max = 120): ChatEntry[] {
+    return this.log.filter((e) => e.kind === 'project' && e.project === project).slice(-max);
+  }
+
+  /** A line in a project's chat from the office (a coder's report, a note). */
+  projectNote(project: string, from: string, text: string, staffId?: string): void {
+    this.add(from, text.slice(0, 6000), 'project', staffId, project);
+  }
+
+  projectBusy(project: string): boolean {
+    return this.dms.has(`proj:${project}`);
+  }
+
+  /**
+   * The VD writes in a project's chat; the chat AIs named (or the project's
+   * whole chat team) answer once each, reading the project's chat and brief.
+   */
+  projectSay(
+    project: string,
+    projectName: string,
+    text: string,
+    answerers: ApiStaffMember[],
+    brief: string,
+  ): { ok: boolean; error?: string } {
+    const clean = text.trim().slice(0, 4000);
+    if (!clean) return { ok: false, error: 'tomt meddelande' };
+    const key = `proj:${project}`;
+    this.add('VD', clean, 'project', undefined, project);
+    if (answerers.length === 0) return { ok: true };
+    if (this.dms.has(key)) return { ok: true }; // they read it on their next turn
+    const abort = new AbortController();
+    this.dms.set(key, abort);
+    const run = { calls: 0, abort };
+    void (async () => {
+      try {
+        for (const member of answerers) {
+          if (abort.signal.aborted || run.calls >= this.settings.maxCalls) return;
+          const history = this.log
+            .filter((e) => e.id >= this.memoryFrom && e.kind === 'project' && e.project === project)
+            .slice(-CONTEXT_LINES)
+            .map((e) => `${e.from}: ${e.text}`)
+            .join('\n');
+          const reply = await this.speak(
+            member,
+            [
+              {
+                role: 'system',
+                content: this.systemPrompt(
+                  member,
+                  answerers,
+                  `Ni är i projektchatten för projektet "${projectName}". Där syns VD:s meddelanden och kodarnas rapporter (vad som är gjort). ` +
+                    'Svara konkret om projektet. Vill du att en kodare ska göra något: föreslå det för VD, som skickar det med @Namn.' +
+                    (brief ? `\n\nProjektbrief:\n${brief.slice(0, 3000)}` : ''),
+                ),
+              },
+              { role: 'user', content: `Projektchatten:\n${history}\n\nSkriv ditt svar som ${member.name}.` },
+            ],
+            run,
+            900,
+            { kind: 'project', project },
+          );
+          if (reply) this.add(member.name, reply, 'project', member.id, project);
+        }
+      } finally {
+        if (this.dms.get(key) === abort) this.dms.delete(key);
+      }
+    })();
+    return { ok: true };
   }
 
   /** True while a private chat with this employee waits on an answer. */

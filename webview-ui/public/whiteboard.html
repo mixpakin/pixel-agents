@@ -155,6 +155,7 @@ body.embed .msg { max-width: 92%; }
 
 <nav class="tabs" id="tabs">
   <button type="button" data-tab="chat">Gruppchatt</button>
+  <button type="button" data-tab="project">Projektchatt</button>
   <button type="button" data-tab="meet">Konferensrum</button>
   <button type="button" data-tab="board">Tavla</button>
   <button type="button" data-tab="staff">Personal</button>
@@ -189,6 +190,23 @@ body.embed .msg { max-width: 92%; }
       <button class="primary" type="submit">Skicka</button>
     </form>
     <div class="hint">Bara du och den här AI:n ser chatten. Klicka på en chatt-AI i kontoret för att komma hit.</div>
+  </div>
+</section>
+
+<section class="page" id="page-project">
+  <div class="wrap">
+    <div class="row">
+      <span class="hint">Projekt:</span>
+      <select id="pcProject" aria-label="Projekt"></select>
+      <span class="hint" id="pcBusy"></span>
+    </div>
+    <div class="hint" id="pcTeam"></div>
+    <div class="log" id="pcLog"></div>
+    <form class="row" id="pcForm" autocomplete="off">
+      <input id="pcText" style="flex:1 1 300px" maxlength="4000" placeholder="Skriv till projektet… (@Claude gör X → skickas till terminalen)">
+      <button class="primary" type="submit">Skicka</button>
+    </form>
+    <div class="hint">Här syns allt som händer i projektet: dina meddelanden, chatt-AI:ernas svar och kodarnas rapporter när de blir klara. <b>@Namn</b> riktar sig till en: en chatt-AI svarar här, en kodare (Claude, Copilot, Freebuff) får meddelandet i sin terminal och rapporterar tillbaka hit. Utan @ svarar projektets chatt-AI:er.</div>
   </div>
 </section>
 
@@ -229,6 +247,7 @@ body.embed .msg { max-width: 92%; }
     <select id="projSelect" aria-label="Projekt"></select>
     <button type="button" id="newProjBtn">+ Nytt projekt</button>
     <button type="button" id="briefBtn" title="Mål, teknik och stil – alla AI:er läser den innan de jobbar">Projektbrief</button>
+    <button type="button" id="removeProjBtn" title="Ta bort projektet från kontoret – mappen och filerna finns kvar">Ta bort projekt</button>
     <button type="button" id="previewBtn" title="Öppna projektets index.html som en webbsida">Förhandsvisa</button>
   </div>
   <div class="modal" id="briefModal">
@@ -368,7 +387,7 @@ body.embed .msg { max-width: 92%; }
     const h = location.hash.slice(1);
     const m = /^dm-(\d+)$/.exec(h);
     if (m) { dmAgent = Number(m[1]); dmStaff = ''; return 'dm'; }
-    return ['chat', 'meet', 'board', 'staff'].includes(h) ? h : null;
+    return ['chat', 'project', 'meet', 'board', 'staff'].includes(h) ? h : null;
   }
   const fromHash = readHash();
   if (fromHash) tab = fromHash;
@@ -388,6 +407,7 @@ body.embed .msg { max-width: 92%; }
     for (const p of document.querySelectorAll('.page')) p.classList.toggle('on', p.id === `page-${name}`);
     chatRef.v = ''; meetRef.v = ''; dmRef.v = ''; peopleKey = ''; boardKey = '';
     renderAll(true);
+    if (name === 'project') { pcKey = ''; loadProjectChat().then(renderProjectChat); }
   }
   $('tabs').addEventListener('click', (e) => { if (e.target.dataset && e.target.dataset.tab) showTab(e.target.dataset.tab); });
 
@@ -465,6 +485,86 @@ body.embed .msg { max-width: 92%; }
     $('meetText').value = '';
     try { await call('/api/aioffice/meeting/say', 'POST', { text }); poll(); }
     catch (err) { toast(err.message, true); $('meetText').value = text; }
+  });
+
+  // ── Project chat ─────────────────────────────────────────
+  let pcLog = [];
+  let pcBusy = false;
+  let pcKey = '';
+  async function loadProjectChat() {
+    if (!currentProject) { pcLog = []; return; }
+    try {
+      const res = await fetch(`${api('/api/aioffice/project/chat')}&project=${encodeURIComponent(currentProject)}`);
+      const data = await res.json();
+      if (res.ok) { pcLog = data.log || []; pcBusy = !!data.busy; }
+    } catch {}
+  }
+  function renderProjectChat() {
+    const sel = $('pcProject');
+    const key = JSON.stringify(hq.projects) + currentProject;
+    if (sel.dataset.key !== key && document.activeElement !== sel) {
+      sel.dataset.key = key;
+      sel.replaceChildren(
+        el('option', { value: '' }, '– Välj projekt –'),
+        ...hq.projects.map((p) => el('option', { value: p.path }, p.name)),
+      );
+      sel.value = currentProject;
+    }
+    const levels = (hq.org && hq.org[currentProject]) || [];
+    const names = levels.flat();
+    $('pcTeam').textContent = !currentProject
+      ? 'Välj ett projekt.'
+      : names.length
+        ? `I projektet (från organisationen på Tavlan): ${names.join(', ')}`
+        : 'Alla chatt-AI:er svarar här. Dra in AI:er i organisationen på Tavlan för att bestämma vilka som hör till projektet.';
+    $('pcBusy').textContent = pcBusy ? 'AI:erna svarar…' : '';
+    const k = currentProject + ':' + pcLog.length + ':' + (pcLog.length ? pcLog[pcLog.length - 1].id : 0);
+    if (k === pcKey) return;
+    pcKey = k;
+    const $log = $('pcLog');
+    const atBottom = $log.scrollHeight - $log.scrollTop - $log.clientHeight < 60;
+    $log.replaceChildren(...(pcLog.length
+      ? pcLog.map((e) => {
+          if (e.from === 'System') return el('div', { class: 'msg system' }, e.text);
+          const vd = e.from === 'VD';
+          return el('div', { class: vd ? 'msg vd' : 'msg' }, el('div', { class: 'who' }, vd ? 'Du (VD)' : e.from), e.text);
+        })
+      : [el('div', { class: 'msg system' }, currentProject ? 'Inget här än. Skriv vad projektet ska göra, eller @Claude med en uppgift.' : 'Välj ett projekt.')]));
+    if (atBottom || renderProjectChat.first !== currentProject) $log.scrollTop = $log.scrollHeight;
+    renderProjectChat.first = currentProject;
+  }
+  $('pcProject').addEventListener('change', async () => {
+    currentProject = $('pcProject').value;
+    try { localStorage.setItem('aioffice-project', currentProject); } catch {}
+    pcKey = ''; projKey = ''; boardKey = ''; orgKey = '';
+    await loadProjectChat();
+    renderProjectChat();
+  });
+  $('pcForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const text = $('pcText').value.trim();
+    if (!text) return;
+    if (!currentProject) { toast('Välj ett projekt först', true); return; }
+    $('pcText').value = '';
+    try {
+      await call('/api/aioffice/project/chat', 'POST', { project: currentProject, text });
+      await loadProjectChat();
+      renderProjectChat();
+    } catch (err) { toast(err.message, true); $('pcText').value = text; }
+  });
+  $('removeProjBtn').addEventListener('click', async () => {
+    if (!needProject()) return;
+    const p = hq.projects.find((x) => x.path === currentProject);
+    if (!confirm(`Ta bort projektet "${p ? p.name : ''}" från kontoret?\n\nMappen och alla filer finns kvar på datorn – bara projektet försvinner ur listan.`)) return;
+    try {
+      const r = await call('/api/office/project/remove', 'POST', { path: currentProject });
+      if (!r.ok) throw new Error(r.reason || 'Kunde inte ta bort projektet');
+      currentProject = '';
+      try { localStorage.setItem('aioffice-project', ''); } catch {}
+      projKey = ''; boardKey = ''; orgKey = '';
+      toast('Projektet är borttaget (filerna finns kvar)');
+      await poll();
+    } catch (err) { toast(err.message, true); }
   });
 
   // ── Private chat ─────────────────────────────────────────
@@ -1208,6 +1308,7 @@ body.embed .msg { max-width: 92%; }
     renderSettings();
     if (tab === 'chat') renderLog($('chatLog'), ['chat', 'system'], chatRef);
     if (tab === 'dm') renderDm();
+    if (tab === 'project') renderProjectChat();
     if (tab === 'meet') { renderMeeting(); renderLog($('meetLog'), ['meeting'], meetRef); }
     if (tab === 'board') { renderProjects(); renderBoard(force); renderOrg(); }
     if (tab === 'staff') { renderPeople(); renderServices(); renderHire(); }
@@ -1230,6 +1331,7 @@ body.embed .msg { max-width: 92%; }
       canHire = !!board.canHire;
       if (first) tasks = board.tasks || [];
       hq = office;
+      if (tab === 'project') await loadProjectChat();
       if (autoAdvance()) await saveTasks();
       if (first) { first = false; showTab(tab); } else renderAll(false);
       $('summary').classList.remove('error');
