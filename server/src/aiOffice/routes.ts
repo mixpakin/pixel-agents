@@ -75,8 +75,10 @@ export function registerAiOfficeRoutes(
     sprites: deps.sprites,
     // What the plain parser doesn't understand, a chat AI reads (Nvidia first: it has the biggest quota).
     ask: async (system, user) => {
+      // The chef (chosen in the project chat) reads it; else Nvidia, else the first.
       const ps = chat.participants();
-      const m = ps.find((p) => /nvidia/i.test(`${p.name} ${p.id}`)) ?? ps[0];
+      const boss = chef.chef();
+      const m = ps.find((p) => p.id === boss?.id) ?? ps.find((p) => /nvidia/i.test(`${p.name} ${p.id}`)) ?? ps[0];
       if (!m) return { error: 'ingen chatt-AI sitter i kontoret' };
       return { ...(await chat.ask(m.id, system, user)), who: m.name };
     },
