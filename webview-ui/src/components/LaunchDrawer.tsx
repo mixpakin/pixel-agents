@@ -4,6 +4,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { LAUNCH_DRAWER_PENCIL_GAP_PX } from '../constants.js';
 import type { Directory } from '../hooks/useExtensionMessages.js';
 import { useLongPress } from '../hooks/useLongPress.js';
+import { isBrowserRuntime } from '../runtime.js';
+import { serverToken } from '../transport/serverToken.js';
 import { DirectoryCharacterStrip } from './DirectoryCharacterStrip.js';
 import { Dropdown, DropdownItem } from './ui/Dropdown.js';
 import { PixelIcon } from './ui/PixelIcon.js';
@@ -25,6 +27,12 @@ interface LaunchDrawerProps {
    *  only their names (the launch already has its character). */
   pick?: RosterPick;
   className?: string;
+}
+
+/** AI Office HQ's Personal tab, where chat staff are hired with an API key. */
+function openHqStaff(token: string | null): void {
+  if (token === null) return;
+  window.open(`/whiteboard.html?token=${encodeURIComponent(token)}#staff`, 'ai-office-whiteboard');
 }
 
 /** A roster pick waiting for its Directory (useRosterLaunch). */
@@ -137,6 +145,14 @@ export function LaunchDrawer({
           className="shrink-0 border-b-2 border-border menu-item menu-item-last"
           onMouseEnter={() => setPencilRow(null)}
         >
+          {isBrowserRuntime && serverToken !== null && (
+            <DropdownItem
+              onClick={() => openHqStaff(serverToken)}
+              className="text-base text-accent-bright"
+            >
+              + Anställ AI (API-nyckel)
+            </DropdownItem>
+          )}
           <DropdownItem onClick={onAddDirectory} className="text-base text-accent-bright">
             + Directory
           </DropdownItem>

@@ -290,6 +290,13 @@ nav.tabs button.on { color: var(--text); border-bottom-color: var(--accent-brigh
   // ── Tabs ─────────────────────────────────────────────────
   let tab = 'chat';
   try { tab = localStorage.getItem('aioffice-tab') || 'chat'; } catch {}
+  // A link may name the tab: whiteboard.html?token=…#staff
+  const fromHash = location.hash.slice(1);
+  if (['chat', 'meet', 'board', 'staff'].includes(fromHash)) tab = fromHash;
+  window.addEventListener('hashchange', () => {
+    const h = location.hash.slice(1);
+    if (['chat', 'meet', 'board', 'staff'].includes(h)) showTab(h);
+  });
   function showTab(name) {
     tab = name;
     try { localStorage.setItem('aioffice-tab', name); } catch {}
