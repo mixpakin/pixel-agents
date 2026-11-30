@@ -391,6 +391,31 @@ export function registerAiOfficeRoutes(
     }
   });
 
+  // The models the employee's service offers (for "Byt modell").
+  app.get<{ Params: { id: string } }>('/api/aioffice/staff/:id/models', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const member = loadStaff().find((m) => m.id === request.params.id);
+    const target = member ? targetFor(member) : null;
+    if (!target) {
+      reply.send({ models: [] });
+      return;
+    }
+    try {
+      const res = await fetch(`${target.baseUrl.replace(/\/+$/, '')}/models`, {
+        headers: { Authorization: `Bearer ${cleanApiKey(target.apiKey)}` },
+        signal: AbortSignal.timeout(15_000),
+      });
+      const data = (await res.json()) as { data?: Array<{ id?: unknown }> };
+      const models = (data.data ?? [])
+        .map((m) => (typeof m.id === 'string' ? m.id.replace(/^models\//, '') : ''))
+        .filter(Boolean)
+        .sort();
+      reply.send({ models });
+    } catch {
+      reply.send({ models: [] });
+    }
+  });
+
   app.post('/api/aioffice/rename', async (request, reply) => {
     if (!privileged(request, reply)) return;
     const b = body(request);

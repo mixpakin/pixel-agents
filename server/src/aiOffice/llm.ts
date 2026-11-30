@@ -165,6 +165,9 @@ export async function chatCompletion(
     } catch (err) {
       const status = (err as { status?: number }).status;
       const delay = RETRY_DELAYS_MS[attempt];
+      if ((err as Error)?.name === 'TimeoutError') {
+        throw new Error(`svarade inte inom ${LLM_TIMEOUT_MS / 1000} sekunder – tjänsten är överbelastad eller modellen för långsam; prova en snabbare modell (Byt modell)`);
+      }
       if (status === undefined || !RETRY_STATUSES.has(status) || delay === undefined) {
         if (status === 429 && target.usagePeriod) {
           recordLimitHit(target.baseUrl, cleanApiKey(target.apiKey), target.usagePeriod, String(err));

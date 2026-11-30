@@ -1014,7 +1014,12 @@ body.embed .msg { max-width: 92%; }
         member ? el('button', {
           type: 'button',
           onclick: async () => {
-            const model = prompt(`Modell för ${member.name}:`, member.model);
+            let list = [];
+            try { list = (await call(`/api/aioffice/staff/${member.id}/models`)).models || []; } catch {}
+            const shown = list.filter((m) => !/embed|tts|image|audio|vision|guard|reward|aqa|imagen|veo|live/i.test(m)).slice(0, 40);
+            const model = prompt(
+              `Modell för ${member.name}:` + (shown.length ? `\n\nFinns hos tjänsten:\n${shown.join('\n')}` : ''),
+              member.model);
             if (!model || !model.trim() || model.trim() === member.model) return;
             try {
               await call(`/api/aioffice/staff/${member.id}`, 'POST', { model: model.trim() });
