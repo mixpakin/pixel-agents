@@ -24,6 +24,7 @@ import {
   freebuffProvider,
 } from '../providers/terminal/freebuff.js';
 import { inheritedEnv, terminalEnv } from './terminalEnv.js';
+import { trustProjectsForCopilot } from './copilotTrust.js';
 import { windowsShellWrap } from './standaloneAgentLauncher.js';
 import type { TerminalSession, TerminalSessions } from './terminalSessions.js';
 
@@ -71,6 +72,8 @@ export function launchCliAgent(
   }
   const { command, provider, skipPermissionsArgs } = TERMINAL_CLIS[cli];
   const cwd = options.directoryPath ?? process.cwd();
+  // A new project shouldn't stop Copilot at "Do you trust the files in this folder?".
+  if (cli === 'copilot') trustProjectsForCopilot(cwd);
   const sessionId = `${provider.id}-${crypto.randomUUID()}`;
   const id = store.nextAgentId.current++;
   const directory = directoryAt(cwd, [hostDirectory()]);
