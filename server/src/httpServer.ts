@@ -31,6 +31,13 @@ import {
   usageLimitsMessage,
 } from './usageLimits.js';
 import {
+  loadWhiteboard,
+  parseWhiteboardTasks,
+  saveWhiteboard,
+  sendTaskToAgent,
+  whiteboardAgents,
+} from './whiteboard.js';
+import {
   bearerTokenValid,
   isAllowedWebSocketOrigin,
   privilegedHostnames,
@@ -122,6 +129,7 @@ export async function createHttpServer(options: HttpServerOptions): Promise<Http
   registerHookRoute(app, options);
   registerUsageRoute(app, options);
   registerWebSocketRoute(app, options, allowedHostnames);
+  if (!options.embedded) registerWhiteboardRoutes(app, options, allowedHostnames);
   registerTerminalRoutes(app, {
     token: options.token,
     allowedHostnames,
@@ -178,6 +186,72 @@ function registerHookRoute(app: FastifyInstance, options: HttpServerOptions): vo
       reply.send('ok');
     },
   );
+}
+
+// ── Whiteboard (AI Office) ─────────────────────────────────────
+
+/**
+ * The whiteboard page's API (standalone only). Every call must carry the same
+ * `?token=` the office URL carries, under an allowed Host — the board can type
+ * into agents' terminals, so it is exactly as privileged as the office itself.
+ *   GET  /api/whiteboard        → { tasks, agents }
+ *   PUT  /api/whiteboard        { tasks } → { ok }
+ *   POST /api/whiteboard/send   { agentId, text } → { sent }
+ */
+function registerWhiteboardRoutes(
+  app: FastifyInstance,
+  options: HttpServerOptions,
+  allowedHostnames: ReadonlySet<string>,
+): void {
+  const privileged = (request: FastifyRequest, reply: FastifyReply): boolean => {
+    const verdict = standaloneHandshakeVerdict(
+      request.url,
+      request.headers.host,
+      options.token,
+      allowedHostnames,
+    );
+    if (verdict === 'privileged') return true;
+    reply.code(401).send({ error: 'unauthorized' });
+    return false;
+  };
+
+  app.get('/api/whiteboard', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    reply.send({
+      tasks: loadWhiteboard(),
+      agents: whiteboardAgents(options.store, options.ptyManager),
+    });
+  });
+
+  app.put<{ Body: unknown }>('/api/whiteboard', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const body = request.body as { tasks?: unknown } | null;
+    const tasks = parseWhiteboardTasks(body?.tasks);
+    if (!tasks) {
+      reply.code(400).send({ error: 'invalid tasks' });
+      return;
+    }
+    try {
+      saveWhiteboard(tasks);
+    } catch (err) {
+      console.error('[Pixel Agents] Whiteboard save failed:', err);
+      reply.code(500).send({ error: 'save failed' });
+      return;
+    }
+    reply.send({ ok: true });
+  });
+
+  app.post<{ Body: unknown }>('/api/whiteboard/send', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const body = request.body as { agentId?: unknown; text?: unknown } | null;
+    const agentId = body?.agentId;
+    const text = body?.text;
+    if (typeof agentId !== 'number' || !Number.isInteger(agentId) || typeof text !== 'string') {
+      reply.code(400).send({ error: 'agentId and text required' });
+      return;
+    }
+    reply.send({ sent: sendTaskToAgent(options.ptyManager, agentId, text) });
+  });
 }
 
 // ── Usage reports ──────────────────────────────────────────────

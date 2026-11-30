@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Whiteboard – AI Office</title>
+<link rel="icon" href="/favicon.ico">
+<style>
+@font-face {
+  font-family: 'FS Pixel Sans';
+  src: url('/fonts/FSPixelSansUnicode-Regular.ttf') format('truetype');
+}
+:root {
+  --bg: #1e1e2e;
+  --bg-dark: #14141f;
+  --panel: #262637;
+  --card: #2f2f45;
+  --border: #4a4a6a;
+  --text: #e8e8f0;
+  --muted: #a3a3bd;
+  --accent: #6c4cf2;
+  --accent-bright: #8466ff;
+  --green: #4cc27a;
+  --amber: #e8a93a;
+  --red: #e0584f;
+  --shadow: 2px 2px 0px #0a0a14;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg-dark);
+  color: var(--text);
+  font-family: 'FS Pixel Sans', system-ui, sans-serif;
+  font-size: 15px;
+  min-height: 100vh;
+}
+button, input, select, textarea { font-family: inherit; font-size: 14px; }
+button {
+  background: var(--card);
+  color: var(--text);
+  border: 2px solid var(--border);
+  border-radius: 0;
+  padding: 6px 10px;
+  cursor: pointer;
+  box-shadow: var(--shadow);
+}
+button:hover { border-color: var(--accent-bright); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.primary:hover { background: var(--accent-bright); }
+button:disabled { opacity: .45; cursor: default; }
+input, select, textarea {
+  background: var(--bg-dark);
+  color: var(--text);
+  border: 2px solid var(--border);
+  border-radius: 0;
+  padding: 7px 8px;
+}
+input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent-bright); }
+header {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 12px; padding: 14px 18px; background: var(--bg); border-bottom: 2px solid var(--border);
+}
+header h1 { margin: 0; font-size: 22px; font-weight: normal; }
+header .sub { color: var(--muted); font-size: 13px; }
+a.back { color: var(--accent-bright); text-decoration: none; }
+a.back:hover { text-decoration: underline; }
+.add {
+  display: flex; flex-wrap: wrap; gap: 8px; padding: 14px 18px; background: var(--bg);
+  border-bottom: 2px solid var(--border);
+}
+.add input { flex: 1 1 280px; min-width: 0; }
+.board {
+  display: grid; grid-template-columns: repeat(5, minmax(220px, 1fr)); gap: 12px;
+  padding: 16px 18px 40px; overflow-x: auto;
+}
+.col {
+  background: var(--panel); border: 2px solid var(--border); box-shadow: var(--shadow);
+  display: flex; flex-direction: column; min-height: 320px;
+}
+.col.drop { border-color: var(--accent-bright); }
+.col h2 {
+  margin: 0; padding: 10px 12px; font-size: 15px; font-weight: normal; background: var(--bg);
+  border-bottom: 2px solid var(--border); display: flex; justify-content: space-between;
+}
+.col h2 .count { color: var(--muted); }
+.cards { display: flex; flex-direction: column; gap: 10px; padding: 10px; flex: 1; }
+.empty { color: var(--muted); font-size: 13px; padding: 6px 2px; }
+.card {
+  background: var(--card); border: 2px solid var(--border); padding: 10px; display: flex;
+  flex-direction: column; gap: 8px; cursor: grab;
+}
+.card.dragging { opacity: .4; }
+.card .title { line-height: 1.35; word-break: break-word; }
+.card .note { color: var(--muted); font-size: 13px; line-height: 1.35; white-space: pre-wrap; word-break: break-word; }
+.card select { width: 100%; }
+.card .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.card .row button { padding: 4px 8px; font-size: 13px; }
+.status { font-size: 12px; display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.dot { width: 8px; height: 8px; display: inline-block; background: var(--muted); }
+.dot.working { background: var(--green); }
+.dot.waiting { background: var(--amber); }
+.toast {
+  position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--bg);
+  border: 2px solid var(--accent); padding: 10px 14px; box-shadow: var(--shadow); display: none;
+  max-width: 90vw;
+}
+.toast.show { display: block; }
+.error { color: var(--red); }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Whiteboard</h1>
+    <div class="sub" id="summary">Laddar…</div>
+  </div>
+  <a class="back" id="back" href="/">← Tillbaka till kontoret</a>
+</header>
+
+<form class="add" id="addForm" autocomplete="off">
+  <input id="newTitle" maxlength="500" placeholder="Ny uppgift, t.ex. &quot;Gör bokningsformuläret mobilvänligt&quot;" aria-label="Ny uppgift">
+  <select id="newAgent" aria-label="Ge till"></select>
+  <button class="primary" type="submit">Lägg till</button>
+</form>
+
+<main class="board" id="board"></main>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+(() => {
+  'use strict';
+  const COLUMNS = [
+    { id: 'ideas', title: 'Idéer' },
+    { id: 'todo', title: 'Att göra' },
+    { id: 'doing', title: 'Pågår' },
+    { id: 'review', title: 'Granskas' },
+    { id: 'done', title: 'Klart' },
+  ];
+  const POLL_MS = 3000;
+  const token = new URLSearchParams(location.search).get('token') || '';
+  const api = (path) => `${path}?token=${encodeURIComponent(token)}`;
+
+  document.getElementById('back').href = `/?token=${encodeURIComponent(token)}`;
+
+  let tasks = [];
+  let agents = [];
+  let lastRendered = '';
+  /** Tasks whose agent was seen working after the task was sent. */
+  const workedSinceSend = new Set();
+
+  const $board = document.getElementById('board');
+  const $summary = document.getElementById('summary');
+  const $newAgent = document.getElementById('newAgent');
+  const $toast = document.getElementById('toast');
+
+  function toast(text, isError) {
+    $toast.textContent = text;
+    $toast.className = 'toast show' + (isError ? ' error' : '');
+    clearTimeout(toast.t);
+    toast.t = setTimeout(() => { $toast.className = 'toast'; }, 3500);
+  }
+
+  function newId() {
+    return 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  }
+
+  function agentById(id) {
+    return agents.find((a) => a.id === id);
+  }
+
+  async function load() {
+    const res = await fetch(api('/api/whiteboard'));
+    if (res.status === 401) throw new Error('Saknar behörighet – öppna whiteboarden från kontoret.');
+    if (!res.ok) throw new Error('Kunde inte läsa whiteboarden.');
+    const data = await res.json();
+    return data;
+  }
+
+  async function save() {
+    try {
+      const res = await fetch(api('/api/whiteboard'), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tasks }),
+      });
+      if (!res.ok) throw new Error();
+    } catch {
+      toast('Kunde inte spara – är AI Office igång?', true);
+    }
+  }
+
+  async function sendTask(task) {
+    const agent = agentById(task.agentId);
+    if (!agent) return;
+    const text = task.note ? `${task.title} — ${task.note}` : task.title;
+    try {
+      const res = await fetch(api('/api/whiteboard/send'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agentId: agent.id, text }),
+      });
+      const data = await res.json();
+      if (!data.sent) {
+        toast(`${agent.name} har ingen terminal i kontoret – skriv uppgiften till den själv.`, true);
+        return;
+      }
+      task.sentAt = Date.now();
+      task.column = 'doing';
+      workedSinceSend.delete(task.id);
+      await save();
+      render(true);
+      toast(`Skickat till ${agent.name}`);
+    } catch {
+      toast('Kunde inte skicka uppgiften.', true);
+    }
+  }
+
+  /** A sent task whose agent worked and is now waiting moves to "Granskas". */
+  function autoAdvance() {
+    let changed = false;
+    for (const task of tasks) {
+      if (task.column !== 'doing' || task.agentId === undefined || !task.sentAt) continue;
+      const agent = agentById(task.agentId);
+      if (!agent) continue;
+      if (agent.status === 'working') workedSinceSend.add(task.id);
+      else if (agent.status === 'waiting' && workedSinceSend.has(task.id)) {
+        task.column = 'review';
+        workedSinceSend.delete(task.id);
+        changed = true;
+        toast(`${agent.name} är klar: "${task.title}" – granska den!`);
+      }
+    }
+    return changed;
+  }
+
+  function el(tag, props, ...children) {
+    const node = document.createElement(tag);
+    if (props) {
+      for (const [k, v] of Object.entries(props)) {
+        if (k === 'class') node.className = v;
+        else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+        else if (v !== undefined && v !== null && v !== false) node.setAttribute(k, v === true ? '' : v);
+      }
+    }
+    for (const child of children) {
+      if (child === null || child === undefined || child === false) continue;
+      node.append(child.nodeType ? child : document.createTextNode(String(child)));
+    }
+    return node;
+  }
+
+  function agentOptions(selectedId, emptyLabel) {
+    const options = [el('option', { value: '' }, emptyLabel)];
+    for (const a of agents) {
+      options.push(el('option', { value: String(a.id), selected: a.id === selectedId }, a.name));
+    }
+    if (selectedId !== undefined && !agentById(selectedId)) {
+      options.push(el('option', { value: String(selectedId), selected: true }, `(borta) #${selectedId}`));
+    }
+    return options;
+  }
+
+  function statusLine(agent) {
+    if (!agent) return null;
+    const label = agent.status === 'working' ? 'jobbar…' : agent.status === 'waiting' ? 'väntar på dig' : 'ledig';
+    return el('div', { class: 'status' }, el('span', { class: `dot ${agent.status}` }), `${agent.name} – ${label}`);
+  }
+
+  function move(task, delta) {
+    const i = COLUMNS.findIndex((c) => c.id === task.column);
+    const next = COLUMNS[i + delta];
+    if (!next) return;
+    task.column = next.id;
+    save();
+    render(true);
+  }
+
+  function card(task) {
+    const agent = task.agentId !== undefined ? agentById(task.agentId) : undefined;
+    const colIndex = COLUMNS.findIndex((c) => c.id === task.column);
+    const select = el('select', {
+      'aria-label': 'Ge till',
+      onchange: (e) => {
+        const v = e.target.value;
+        if (v === '') delete task.agentId; else task.agentId = Number(v);
+        save();
+        render(true);
+      },
+    }, ...agentOptions(task.agentId, '– Ingen anställd –'));
+
+    const node = el('div', {
+      class: 'card',
+      draggable: 'true',
+      ondragstart: (e) => {
+        e.dataTransfer.setData('text/plain', task.id);
+        node.classList.add('dragging');
+      },
+      ondragend: () => node.classList.remove('dragging'),
+    },
+      el('div', { class: 'title' }, task.title),
+      task.note ? el('div', { class: 'note' }, task.note) : null,
+      select,
+      statusLine(agent),
+      el('div', { class: 'row' },
+        el('button', { type: 'button', title: 'Flytta vänster', disabled: colIndex === 0, onclick: () => move(task, -1) }, '◀'),
+        el('button', { type: 'button', title: 'Flytta höger', disabled: colIndex === COLUMNS.length - 1, onclick: () => move(task, 1) }, '▶'),
+        agent && agent.canSend
+          ? el('button', { type: 'button', class: 'primary', title: `Skriv uppgiften i ${agent.name}s terminal`, onclick: () => sendTask(task) }, task.sentAt ? 'Skicka igen' : 'Skicka')
+          : null,
+        el('button', {
+          type: 'button', title: 'Redigera',
+          onclick: () => {
+            const title = prompt('Uppgift', task.title);
+            if (title === null) return;
+            const note = prompt('Anteckning (valfri)', task.note || '');
+            task.title = title.trim().slice(0, 500) || task.title;
+            if (note && note.trim()) task.note = note.trim().slice(0, 4000); else delete task.note;
+            save();
+            render(true);
+          },
+        }, 'Ändra'),
+        el('button', {
+          type: 'button', title: 'Ta bort',
+          onclick: () => {
+            if (!confirm(`Ta bort "${task.title}"?`)) return;
+            tasks = tasks.filter((t) => t !== task);
+            save();
+            render(true);
+          },
+        }, '✕'),
+      ),
+    );
+    return node;
+  }
+
+  function column(col) {
+    const mine = tasks.filter((t) => t.column === col.id);
+    const cards = el('div', { class: 'cards' }, ...(mine.length ? mine.map(card) : [el('div', { class: 'empty' }, 'Dra hit en uppgift')]));
+    const node = el('section', {
+      class: 'col',
+      ondragover: (e) => { e.preventDefault(); node.classList.add('drop'); },
+      ondragleave: () => node.classList.remove('drop'),
+      ondrop: (e) => {
+        e.preventDefault();
+        node.classList.remove('drop');
+        const task = tasks.find((t) => t.id === e.dataTransfer.getData('text/plain'));
+        if (!task || task.column === col.id) return;
+        task.column = col.id;
+        save();
+        render(true);
+      },
+    },
+      el('h2', null, col.title, el('span', { class: 'count' }, String(mine.length))),
+      cards,
+    );
+    return node;
+  }
+
+  function render(force) {
+    const snapshot = JSON.stringify({ tasks, agents });
+    if (!force && snapshot === lastRendered) return;
+    // Don't yank a dropdown or text field out from under the user.
+    const active = document.activeElement;
+    if (!force && active && $board.contains(active) && (active.tagName === 'SELECT' || active.tagName === 'INPUT')) return;
+    lastRendered = snapshot;
+
+    $board.replaceChildren(...COLUMNS.map(column));
+
+    const keep = $newAgent.value;
+    $newAgent.replaceChildren(...agentOptions(undefined, 'Ge till… (valfritt)'));
+    $newAgent.value = agents.some((a) => String(a.id) === keep) ? keep : '';
+
+    const working = agents.filter((a) => a.status === 'working').length;
+    const waiting = agents.filter((a) => a.status === 'waiting').length;
+    $summary.textContent = agents.length
+      ? `${agents.length} anställda i kontoret · ${working} jobbar · ${waiting} väntar på dig`
+      : 'Inga anställda i kontoret ännu – starta en AI med + i kontoret.';
+  }
+
+  document.getElementById('addForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const $title = document.getElementById('newTitle');
+    const title = $title.value.trim();
+    if (!title) return;
+    const task = { id: newId(), title: title.slice(0, 500), column: 'todo', createdAt: Date.now() };
+    if ($newAgent.value !== '') task.agentId = Number($newAgent.value);
+    tasks.push(task);
+    $title.value = '';
+    save();
+    render(true);
+  });
+
+  async function poll(first) {
+    try {
+      const data = await load();
+      agents = data.agents || [];
+      // The first load takes the saved board; later polls only refresh the
+      // staff (this page owns the tasks while it is open).
+      if (first) tasks = data.tasks || [];
+      if (autoAdvance()) await save();
+      render(first);
+    } catch (err) {
+      $summary.textContent = err.message || 'Tappade kontakten med AI Office.';
+      $summary.className = 'sub error';
+      return;
+    }
+    $summary.className = 'sub';
+  }
+
+  poll(true);
+  setInterval(() => poll(false), POLL_MS);
+})();
+</script>
+</body>
+</html>
