@@ -256,7 +256,9 @@ export class Autopilot {
       if (part.files.length === 0 ? busyFiles.size > 0 || busyCoders.size > 0 : part.files.some((f) => busyFiles.has(f.toLowerCase()))) {
         continue;
       }
-      let coder = coders.find((c) => c.name === part.coder);
+      // "Freebuff" in the plan is also its project copy "Freebuff-<projekt>".
+      const base = (n: string) => n.split(/-| · /)[0].trim().toLowerCase();
+      let coder = coders.find((c) => c.name === part.coder) ?? coders.find((c) => base(c.name) === base(part.coder));
       if (!coder || busyCoders.has(coder.name)) {
         // Its coder left or is busy: any free coder of the project takes it.
         coder = coders.find((c) => !busyCoders.has(c.name));
@@ -367,7 +369,10 @@ export class Autopilot {
         part.verdict = 'Godkänd';
       } else if (part.fixes < AUTOPILOT_MAX_FIXES && state.status === 'building') {
         part.fixes++;
-        const coder = coders.find((c) => c.name === part.coder) ?? coders[0];
+        const coder =
+          coders.find((c) => c.name === part.coder) ??
+          coders.find((c) => c.name.split(/-| · /)[0].trim() === part.coder.split(/-| · /)[0].trim()) ??
+          coders[0];
         if (coder) await this.sendPart(state, part, coder, reviewText);
         else part.status = 'failed';
       } else {
