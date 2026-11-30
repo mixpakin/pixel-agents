@@ -121,6 +121,33 @@ export function apiKeyProblem(baseUrl: string, key: string): string | undefined 
   return undefined;
 }
 
+/** Statuses that mean "busy right now, try again" rather than a real error. */
+const RETRY_STATUSES = new Set([429, 500, 502, 503, 504]);
+/** Waits before each retry of a busy answer. */
+const RETRY_DELAYS_MS = [2000, 5000];
+
+/** The message inside an error body: `{error:{message}}`, `{error}`, `{detail}`, or a list of those (Gemini). */
+export function errorDetail(text: string): string {
+  try {
+    let err = JSON.parse(text) as unknown;
+    if (Array.isArray(err)) err = err[0];
+    const e = (err ?? {}) as { error?: { message?: string } | string; detail?: string; message?: string };
+    const msg = (typeof e.error === 'string' ? e.error : e.error?.message) ?? e.detail ?? e.message;
+    if (typeof msg === 'string' && msg) return msg.slice(0, 300);
+  } catch {
+    /* not JSON */
+  }
+  return text.slice(0, 300);
+}
+
+function wait(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const t = setTimeout(resolve, ms);
+    signal.addEventListener('abort', () => { clearTimeout(t); reject(signal.reason); }, { once: true });
+  });
+}
+
 export async function chatCompletion(
   target: LlmTarget,
   messages: ChatMessage[],

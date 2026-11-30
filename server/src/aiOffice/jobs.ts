@@ -223,8 +223,11 @@ export class JobTracker {
     } else {
       gitNote = 'Ingen ångra-punkt: uppgiften hör inte till ett projekt.';
     }
-    const brief = dir && readBrief(dir).trim() ? `Läs ${BRIEF_FILE} i projektmappen först (mål och teknik). ` : '';
-    const text = `${brief}${input.text} — När du är klar: skriv en kort sammanfattning av vad du gjorde.`;
+    // The coder's terminal may sit in another folder: name the project's own.
+    const where = dir ? `Projektmapp: ${dir} – skapa och ändra filer bara där. ` : '';
+    const brief =
+      dir && readBrief(dir).trim() ? `Läs ${path.join(dir, BRIEF_FILE)} först (mål och teknik). ` : '';
+    const text = `${where}${brief}Uppgift: ${input.text} — När du är klar: skriv en kort sammanfattning av vad du gjorde.`;
     const sent = sendTaskToAgent(this.ptyManager, input.agentId, text);
     if (!sent) return { sent: false };
     this.jobs[input.taskId] = {
