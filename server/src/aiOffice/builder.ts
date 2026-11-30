@@ -672,7 +672,7 @@ export class OfficeBuilder {
     }
     return {
       title: `${room.name}: ta bort ${this.catalog().label(hits[0].type).toLowerCase()}`,
-      reply: `Okej, jag bär ut ${hits.length > 1 ? `${hits.length} st ` : ''}${this.catalog().label(hits[0].type).toLowerCase()} från ${room.name}.`,
+      reply: `Okej, jag bär ut ${new Set(hits.map((f) => this.catalog().label(f.type))).size > 1 ? `${hits.length} saker` : `${hits.length > 1 ? `${hits.length} st ` : ''}${this.catalog().label(hits[0].type).toLowerCase()}`} från ${room.name}.`,
       confirm: hits.length > 2 ? `Det är ${hits.length} saker. Skriv "ja" så tar jag bort dem.` : undefined,
       steps: hits.map((f) => ({ at: { col: f.col, row: f.row }, ms: 800, apply: (x: Layout) => { x.furniture = x.furniture.filter((y) => y.uid !== f.uid); } })),
     };
