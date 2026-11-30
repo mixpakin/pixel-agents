@@ -102,15 +102,17 @@ function drawBuildPick(ctx: CanvasRenderingContext2D, layout: OfficeLayout, offs
         : buildPick.mode === 'thing'
           ? 'Bygg: tryck på en sak för att välja den'
           : 'Bygg: dra för att markera var – eller tryck på en sak';
-    ctx.font = `${13 * dpr}px 'FS Pixel Sans', sans-serif`;
+    ctx.font = `${15 * dpr}px 'FS Pixel Sans', sans-serif`;
     const pad = 8 * dpr;
     const w = ctx.measureText(text).width + pad * 2;
-    const x = (ctx.canvas.width - w) / 2;
+    // Below the zoom buttons and usage bars, at the left: HQ's panel covers the right.
+    const x = 52 * dpr;
+    const y = 56 * dpr;
     ctx.fillStyle = AI_OFFICE_PICK_BANNER_BG;
-    ctx.fillRect(x, 8 * dpr, w, 24 * dpr);
+    ctx.fillRect(x, y, w, 26 * dpr);
     ctx.fillStyle = AI_OFFICE_PICK_BANNER_TEXT;
     ctx.textBaseline = 'middle';
-    ctx.fillText(text, x + pad, 20 * dpr);
+    ctx.fillText(text, x + pad, y + 13 * dpr);
   }
   ctx.restore();
 }
