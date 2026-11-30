@@ -77,6 +77,9 @@ export interface MeetingState {
   startId?: number;
 }
 
+/** Terminal coders that Nollställ must not send Esc to. */
+const NO_ESC_PROVIDERS = new Set(['freebuff']);
+
 const FILE = 'ai-office-chat.json';
 const MAX_LOG = 600;
 /** Transcript lines an employee is shown. */
@@ -702,7 +705,10 @@ export class AiOfficeChat {
     for (const member of loadStaff()) this.quiet(member);
     let interrupted = 0;
     if (this.ptyManager) {
-      for (const [id] of this.store) {
+      for (const [id, agent] of this.store) {
+        // Freebuff: Esc ENDS its paid session (time-based), it doesn't just
+        // stop the turn — so Nollställ leaves it alone.
+        if (agent.providerId && NO_ESC_PROVIDERS.has(agent.providerId)) continue;
         const session = this.ptyManager.get(id);
         if (session && !session.hasExited) {
           session.write('\x1b'); // Esc: Claude Code and most agent TUIs stop the current turn

@@ -422,7 +422,7 @@ body.embed .msg { max-width: 92%; }
 
   // ── Reset ────────────────────────────────────────────────
   $('resetBtn').addEventListener('click', async () => {
-    if (!confirm('Nollställ alla? Allt prat stoppas, AI:erna glömmer samtalet och alla terminaler får Esc (avbryt).')) return;
+    if (!confirm('Nollställ alla? Allt prat stoppas, AI:erna glömmer samtalet och kodarnas terminaler får Esc (avbryt) – utom Freebuff, där Esc avslutar sessionen.')) return;
     try { await call('/api/aioffice/reset', 'POST', {}); toast('Alla nollställda'); poll(); }
     catch (err) { toast(err.message, true); }
   });
