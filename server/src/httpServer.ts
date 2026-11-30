@@ -36,6 +36,7 @@ import {
 } from './usageLimits.js';
 import { CLAUDE_PRO_MODEL, codersInFolder, forgetCoder, rememberCoder } from './aiOffice/coders.js';
 import { registerAiOfficeRoutes } from './aiOffice/routes.js';
+import { ensureRoom, removeRoom, type RoomChange } from './aiOffice/projectRooms.js';
 import { listDirectories, removeUserDirectory, saveUserDirectory } from './directories.js';
 import { isTerminalCli, launchCliAgent } from './terminal/cliAgentLauncher.js';
 import { launchStandaloneAgent } from './terminal/standaloneAgentLauncher.js';
@@ -334,8 +335,17 @@ function registerWhiteboardRoutes(
       return;
     }
     options.store.broadcast({ type: 'directoriesLoaded', directories: listDirectories([]) });
+    // Its own room in the office, where its agents sit.
+    broadcastRoom(ensureRoom(dir, name));
     reply.send({ ok: true, path: dir });
   });
+
+  /** Every office redraws after a project's room came or went. */
+  const broadcastRoom = (change: RoomChange | null) => {
+    if (!change) return;
+    options.store.broadcast({ type: 'areaMappingsLoaded', mappings: change.mappings });
+    options.store.broadcast({ type: 'layoutLoaded', layout: change.layout } as never);
+  };
 
   // Remove a project from the office (the list only: its folder and files stay).
   //   POST /api/office/project/remove { path } → { ok }
@@ -346,6 +356,7 @@ function registerWhiteboardRoutes(
       reply.code(400).send({ ok: false, reason: 'okänt projekt' });
       return;
     }
+    const projectName = listDirectories([]).find((d) => d.path === raw)?.name ?? path.basename(raw);
     const result = removeUserDirectory(raw);
     if (!result.ok) {
       reply.send({ ok: false, reason: result.reason });
@@ -357,6 +368,7 @@ function registerWhiteboardRoutes(
       options.runtime?.closeAgent(id);
       forgetCoder(id);
     }
+    broadcastRoom(removeRoom(raw, projectName));
     options.store.broadcast({ type: 'directoriesLoaded', directories: listDirectories([]) });
     reply.send({ ok: true });
   });
@@ -405,6 +417,7 @@ function registerWhiteboardRoutes(
     }
     removeUserDirectory(known.path);
     options.store.broadcast({ type: 'directoriesLoaded', directories: listDirectories([]) });
+    broadcastRoom(removeRoom(known.path, known.name));
     reply.send({ ok: true });
   });
 

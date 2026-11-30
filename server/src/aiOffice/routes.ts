@@ -6,6 +6,7 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 
 import type { AgentRuntime } from '../agentRuntime.js';
@@ -15,6 +16,7 @@ import { listDirectories } from '../directories.js';
 import { whiteboardAgents } from '../whiteboard.js';
 import { AiOfficeChat } from './chat.js';
 import { Autopilot } from './autopilot.js';
+import { ensureRoom, type RoomChange } from './projectRooms.js';
 import { CoderDiscussions } from './discussion.js';
 import { projectMembers, saveProjectMembers } from './projectMembers.js';
 import type { Job } from './jobs.js';
@@ -143,6 +145,23 @@ export function registerAiOfficeRoutes(
       };
     },
   });
+  // Every project the office made gets its room (projects from before rooms
+  // existed included), a moment after start so the layout file is in place.
+  const roomsAtStart = setTimeout(() => {
+    const desktop = path.join(os.homedir(), 'Desktop');
+    const base = path.resolve(path.join(fs.existsSync(desktop) ? desktop : os.homedir(), 'AI-Projekt')).toLowerCase();
+    let last: RoomChange | null = null;
+    for (const d of listDirectories([])) {
+      if (path.dirname(path.resolve(d.path)).toLowerCase() !== base) continue;
+      last = ensureRoom(d.path, d.name) ?? last;
+    }
+    if (last) {
+      store.broadcast({ type: 'areaMappingsLoaded', mappings: last.mappings });
+      store.broadcast({ type: 'layoutLoaded', layout: last.layout } as never);
+    }
+  }, 3000);
+  roomsAtStart.unref?.();
+
   // The project copies the office started close again once idle, so the
   // office doesn't fill up with "Freebuff-<projekt>" for every project.
   const lastBusy = new Map<number, number>();
