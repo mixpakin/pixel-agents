@@ -5,6 +5,7 @@
  */
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -24,7 +25,7 @@ import type { Job } from './jobs.js';
 import { BRIEF_FILE, JobTracker, knownProject, readBrief, writeBrief } from './jobs.js';
 import { chatCompletion, cleanApiKey, LLM_SERVICES, serviceById } from './llm.js';
 import { loadOrg, parseLevels, saveOrgLevels, subordinatesOf } from './org.js';
-import { codersIn, codersInFolder, coderOf, forgetCoder, hireCoder } from './coders.js';
+import { codersIn, codersInFolder, coderOf, forgetCoder, hireCoder, type CoderAi } from './coders.js';
 
 /** A project copy of a coder (Freebuff-<projekt>) idle this long is closed. */
 const TEMP_CODER_IDLE_MS = 10 * 60_000;
@@ -505,7 +506,15 @@ export function registerAiOfficeRoutes(
         for (const c of group) out.push({ ...c, aliases });
         continue;
       }
-      const pick = group.find(inProject) ?? group.find((c) => !c.dir || !/-/.test(c.name)) ?? group[0];
+      const here = group.filter(inProject);
+      if (here.length > 1) {
+        // Several of one AI in the project (Claude, Claude2): each its own member,
+        // the first also answering to the AI's other names (@Claude).
+        const others = new Set(here.slice(1).map((c) => c.name));
+        here.forEach((c, i) => out.push({ ...c, aliases: i === 0 ? aliases.filter((n) => !others.has(n)) : [c.name] }));
+        continue;
+      }
+      const pick = here[0] ?? group.find((c) => !c.dir || !/-/.test(c.name)) ?? group[0];
       out.push({ ...pick, aliases });
     }
     return out;
@@ -538,6 +547,106 @@ export function registerAiOfficeRoutes(
       return;
     }
     saveProjectMembers(dir, b.names.filter((n): n is string => typeof n === 'string'));
+    reply.send({ ok: true });
+  });
+
+  // ── The project's own terminals: list, add one, close one ──
+  /** Every office terminal running in `dir`: remembered coders and agents started there with +. */
+  const terminalsIn = (dir: string): number[] => {
+    const want = path.resolve(dir).toLowerCase();
+    const ids = new Set(codersInFolder(dir));
+    for (const [id, agent] of store) {
+      if (agent.projectDir && path.resolve(agent.projectDir).toLowerCase() === want) ids.add(id);
+    }
+    return [...ids].filter((id) => !!store.get(id) && !!ptyManager?.get(id) && !ptyManager.get(id)!.hasExited);
+  };
+  /** The AIs the VD can add to a project, and the name each gets there. */
+  const PROJECT_AIS: Record<CoderAi, string> = {
+    claude: 'Claude',
+    copilot: 'Copilot',
+    freebuff: 'Freebuff',
+    fcc: 'Nvidia-kod',
+  };
+
+  app.get<{ Querystring: { project?: string } }>('/api/aioffice/project/agents', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const dir = knownProject(request.query.project);
+    if (!dir) return reply.code(400).send({ error: 'okänt projekt' });
+    const chosen = chosenNames(dir, officeCrew(dir));
+    const agents = terminalsIn(dir).map((id) => {
+      const agent = store.get(id)!;
+      const saved = coderOf(id);
+      const name = agent.agentName ?? `Kodare #${id}`;
+      return {
+        agentId: id,
+        name,
+        ai: saved?.ai ?? agent.providerId,
+        temporary: !!saved?.temporary,
+        working: !!agent.turnActive,
+        chosen: chosen.has(name.toLowerCase()),
+      };
+    });
+    reply.send({ agents, ais: Object.entries(PROJECT_AIS).map(([ai, label]) => ({ ai, label })) });
+  });
+
+  app.post('/api/aioffice/project/agents/add', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const b = body(request);
+    const dir = knownProject(b.project);
+    const ai = b.ai as CoderAi;
+    if (!dir || typeof ai !== 'string' || !(ai in PROJECT_AIS)) {
+      reply.code(400).send({ error: 'projekt och AI behövs' });
+      return;
+    }
+    if (!ptyManager || !deps.claudeProvider) {
+      reply.code(503).send({ error: 'terminaler är inte tillgängliga' });
+      return;
+    }
+    // A name of its own in the project, so "@Namn" and "prata bara med" reach exactly it.
+    const taken = new Set(terminalsIn(dir).map((id) => (store.get(id)?.agentName ?? '').toLowerCase()));
+    const base = PROJECT_AIS[ai];
+    let name = base;
+    for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${base}${n}`;
+    const id = hireCoder(
+      { store, runtime, ptyManager, claudeProvider: deps.claudeProvider, bypassPermissions: deps.bypassPermissions?.() ?? false },
+      ai,
+      dir,
+      name,
+    );
+    if (id === null) {
+      reply.code(500).send({ error: `${base} kunde inte startas` });
+      return;
+    }
+    chat.projectNote(dir, 'System', `${name} har gått med i projektet (egen terminal i projektmappen).`);
+    reply.send({ ok: true, agentId: id, name });
+  });
+
+  app.post('/api/aioffice/project/agents/remove', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const b = body(request);
+    const dir = knownProject(b.project);
+    const id = typeof b.agentId === 'number' ? b.agentId : NaN;
+    if (!dir || !terminalsIn(dir).includes(id)) {
+      reply.code(400).send({ error: 'agenten jobbar inte i det här projektet' });
+      return;
+    }
+    const name = store.get(id)?.agentName ?? `Kodare #${id}`;
+    // The whole process tree on Windows, or its child keeps running (and the folder busy).
+    const pid = ptyManager?.get(id)?.pid;
+    if (pid && process.platform === 'win32') {
+      await new Promise<void>((resolve) =>
+        execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => resolve()),
+      );
+    }
+    ptyManager?.dispose(id);
+    runtime.closeAgent(id);
+    forgetCoder(id);
+    const crew = officeCrew(dir);
+    saveProjectMembers(
+      dir,
+      projectMembers(dir, crew.flatMap((c) => [c.name, ...c.aliases])).filter((n) => n.toLowerCase() !== name.toLowerCase()),
+    );
+    chat.projectNote(dir, 'System', `${name} har lämnat projektet (terminalen stängd).`);
     reply.send({ ok: true });
   });
 
@@ -628,16 +737,22 @@ export function registerAiOfficeRoutes(
     // "välj åt mig" typed into a coder's terminal is no task (Copilot asked
     // back, Freebuff did nothing).
     const mentions = [...text.matchAll(/@([\p{L}\p{N}_-]+)/gu)].map((m) => m[1].toLowerCase());
+    // An exact name wins: "@Nvidia" is the chat AI, "@Nvidia-kod" the coder, "@Claude2" only Claude2.
     const named = (c: { name: string; aliases: string[] }) =>
-      mentions.some((m) => [c.name, ...c.aliases].some((n) => n.toLowerCase().startsWith(m)));
+      mentions.some((m) => {
+        const exact = crew.some((x) => [x.name, ...x.aliases].some((n) => n.toLowerCase() === m));
+        return [c.name, ...c.aliases].some((n) => (exact ? n.toLowerCase() === m : n.toLowerCase().startsWith(m)));
+      });
     const chosen = chosenNames(dir, crew);
-    const targets = mentions.length
-      ? crew.filter(named)
-      : crew.filter((c) => c.kind === 'chat' && isChosen(c, chosen));
+    const chosenChat = crew.filter((c) => c.kind === 'chat' && isChosen(c, chosen));
+    const chosenCoders = crew.filter((c) => c.kind === 'coder' && isChosen(c, chosen));
+    // Only coders chosen (no chat AI): talking to one agent — the message goes straight to its terminal.
+    const direct = b.team !== true && !mentions.length && chosenChat.length === 0 && chosenCoders.length > 0;
+    const targets = mentions.length ? crew.filter(named) : direct ? chosenCoders : chosenChat;
     const chatIds = new Set(chat.participants().map((m) => m.id));
     const answerers = targets.flatMap((c) => (c.member && chatIds.has(c.member.id) ? [c.member] : []));
     const toCoders = targets.filter((c) => c.kind === 'coder');
-    if (b.team !== true && !mentions.length && crew.some((c) => c.kind === 'coder' && isChosen(c, chosen))) {
+    if (b.team !== true && !mentions.length && !direct && chosenCoders.length) {
       // (said once per message so the VD knows why the coders stay quiet)
       chat.projectNote(dir, 'System', 'Kodarna får bara det som skickas till dem med @Namn (eller via Autopilot / Fråga alla kodare). Kryssa i "🤝 Kodarna pratar med" så är de med i samtalet.');
     }

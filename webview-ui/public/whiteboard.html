@@ -411,6 +411,16 @@ details.more[open] > summary { margin-bottom: 8px; }
         <div id="pcLiveCoders" class="livecoders"></div>
       </div>
     </div>
+    <details class="box more" id="pcAgentsBox" open>
+      <summary>👥 Agenter i projektet <span class="hint" id="pcAgentsSum"></span></summary>
+      <div class="hint">Varje agent har en egen terminal i projektmappen. <b>💬 Bara den</b> = dina meddelanden går direkt till den agenten. <b>✖</b> = stäng den.</div>
+      <div class="staff" id="pcAgents"></div>
+      <div class="row">
+        <select id="pcAddAi" aria-label="Vilken AI som ska läggas till"></select>
+        <button type="button" id="pcAddBtn">＋ Lägg till i projektet</button>
+        <button type="button" id="pcTalkAll" title="Chatt-AI:erna svarar igen när du skriver">💬 Prata med alla igen</button>
+      </div>
+    </details>
     <div class="box" id="pcAutoBox" style="display:none">
       <h3 id="pcAutoTitle">Autopilot</h3>
       <details id="pcAutoPartsBox" open>
@@ -781,8 +791,73 @@ details.more[open] > summary { margin-bottom: 8px; }
       if (res.ok) { pcLog = data.log || []; pcBusy = !!data.busy; pcDisc = data.discussion || null; pcAuto = data.autopilot || null; }
       const mres = await fetch(`${api('/api/aioffice/project/members')}&project=${encodeURIComponent(currentProject)}`);
       if (mres.ok) pcCrew = (await mres.json()).crew || [];
+      const ares = await fetch(`${api('/api/aioffice/project/agents')}&project=${encodeURIComponent(currentProject)}`);
+      if (ares.ok) { const a = await ares.json(); pcAgents = a.agents || []; pcAis = a.ais || []; }
     } catch {}
   }
+  let pcAgents = [];
+  let pcAis = [];
+  const AI_ICONS = { claude: '🟠', copilot: '🔵', freebuff: '🟢', fcc: '🟩' };
+  function renderProjectAgents() {
+    $('pcAgentsBox').style.display = currentProject ? '' : 'none';
+    const sel = $('pcAddAi');
+    if (sel.dataset.key !== JSON.stringify(pcAis) && !editing(sel.parentNode)) {
+      sel.dataset.key = JSON.stringify(pcAis);
+      sel.replaceChildren(...pcAis.map((a) => el('option', { value: a.ai }, a.ai === 'fcc' ? `${a.label} (Nvidia via fcc-claude)` : a.label)));
+    }
+    const onlyOne = pcAgents.filter((a) => a.chosen).length === 1 && !pcCrew.some((c) => c.kind === 'chat' && c.chosen);
+    const talkingTo = onlyOne ? pcAgents.find((a) => a.chosen) : null;
+    $('pcAgentsSum').textContent = pcAgents.length
+      ? `– ${pcAgents.length} st${talkingTo ? ` · du pratar bara med ${talkingTo.name}` : ''}`
+      : '– inga än';
+    const box = $('pcAgents');
+    const key = currentProject + JSON.stringify(pcAgents) + onlyOne;
+    if (box.dataset.key === key) return;
+    box.dataset.key = key;
+    box.replaceChildren(...(pcAgents.length
+      ? pcAgents.map((a) => el('div', { class: 'row' },
+          el('b', null, `${AI_ICONS[a.ai] || '⚪'} ${a.name}`),
+          el('span', { class: 'hint' }, a.working ? 'jobbar…' : 'ledig'),
+          a.temporary ? el('span', { class: 'hint', title: 'Startades automatiskt för en uppgift och stängs efter 10 minuter utan jobb' }, '(tillfällig)') : null,
+          talkingTo && talkingTo.agentId === a.agentId
+            ? el('span', { class: 'hint' }, '💬 du pratar med den')
+            : el('button', { type: 'button', onclick: () => talkOnlyTo(a) }, '💬 Bara den'),
+          el('button', { type: 'button', class: 'danger', title: 'Stäng terminalen', onclick: () => removeAgent(a) }, '✖')))
+      : [el('span', { class: 'hint' }, 'Ingen agent jobbar i projektet. Lägg till en nedan – eller skriv @Claude i chatten så startas en.')]));
+  }
+  async function talkOnlyTo(a) {
+    try {
+      await call('/api/aioffice/project/members', 'POST', { project: currentProject, names: [a.name] });
+      toast(`Nu går dina meddelanden bara till ${a.name}`);
+    } catch (err) { toast(err.message, true); }
+    await loadProjectChat(); renderProjectChat();
+  }
+  $('pcTalkAll').addEventListener('click', async () => {
+    const names = pcCrew.filter((c) => c.kind === 'chat').map((c) => c.name);
+    try {
+      await call('/api/aioffice/project/members', 'POST', { project: currentProject, names });
+      toast('Chatt-AI:erna är med igen');
+    } catch (err) { toast(err.message, true); }
+    await loadProjectChat(); renderProjectChat();
+  });
+  async function removeAgent(a) {
+    if (!confirm(`Stänga ${a.name}? Terminalen avslutas (det den håller på med avbryts).`)) return;
+    try {
+      await call('/api/aioffice/project/agents/remove', 'POST', { project: currentProject, agentId: a.agentId });
+      toast(`${a.name} är stängd`);
+    } catch (err) { toast(err.message, true); }
+    await loadProjectChat(); renderProjectChat();
+  }
+  $('pcAddBtn').addEventListener('click', async () => {
+    const ai = $('pcAddAi').value;
+    $('pcAddBtn').disabled = true;
+    try {
+      const r = await call('/api/aioffice/project/agents/add', 'POST', { project: currentProject, ai });
+      toast(`${r.name} startar i projektet`);
+    } catch (err) { toast(err.message, true); }
+    $('pcAddBtn').disabled = false;
+    await loadProjectChat(); renderProjectChat();
+  });
   function renderProjectChat() {
     const sel = $('pcProject');
     const key = JSON.stringify(hq.projects) + currentProject;
@@ -805,6 +880,7 @@ details.more[open] > summary { margin-bottom: 8px; }
         : [el('span', { class: 'hint' }, currentProject ? 'Inga anställda i kontoret ännu.' : 'Välj ett projekt.')]));
     }
     $('pcBusy').textContent = pcBusy ? 'AI:erna svarar…' : '';
+    renderProjectAgents();
     renderAutopilot();
     renderChef();
     $('pcDiscBox').style.display = pcDisc ? '' : 'none';
