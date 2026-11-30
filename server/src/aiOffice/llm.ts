@@ -19,7 +19,7 @@ export const LLM_SERVICES: readonly LlmService[] = [
     id: 'nvidia',
     label: 'NVIDIA NIM (gratis)',
     baseUrl: 'https://integrate.api.nvidia.com/v1',
-    defaultModel: 'meta/llama-3.3-70b-instruct',
+    defaultModel: 'nvidia/nemotron-3-ultra-550b-a55b',
     keyUrl: 'https://build.nvidia.com',
   },
   {

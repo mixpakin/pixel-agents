@@ -226,6 +226,7 @@ body.embed .msg { max-width: 92%; }
         </select>
         <select id="hireDir" aria-label="I vilken mapp"></select>
         <button class="primary" type="submit" id="hireBtn">Anställ</button>
+        <button type="button" id="addDirBtn" title="Lägg till en projektmapp">+ Mapp</button>
         <span class="hint" id="hireHint"></span>
       </div>
       <div class="hint">GPT (Codex): starta <code>codex</code> i en terminal – den dyker upp av sig själv.</div>
@@ -628,6 +629,19 @@ body.embed .msg { max-width: 92%; }
         }, 'Spara namn'),
         el('span', { class: 'meta' }, member ? `Chatt-AI · ${member.service} · ${member.model}${member.role ? ' · ' + member.role : ''}` : a.name),
         member ? el('button', { type: 'button', onclick: () => testStaff(member) }, 'Testa') : null,
+        member ? el('button', {
+          type: 'button',
+          onclick: async () => {
+            const model = prompt(`Modell för ${member.name}:`, member.model);
+            if (!model || !model.trim() || model.trim() === member.model) return;
+            try {
+              await call(`/api/aioffice/staff/${member.id}`, 'POST', { model: model.trim() });
+              peopleKey = '';
+              await poll();
+              testStaff({ ...member, model: model.trim() });
+            } catch (err) { toast(err.message, true); }
+          },
+        }, 'Byt modell') : null,
         member ? el('button', { type: 'button', class: 'danger', onclick: () => fireStaff(member) }, 'Säg upp') : null,
       );
     });
@@ -714,8 +728,20 @@ body.embed .msg { max-width: 92%; }
     $('hireBtn').disabled = !(canHire && directories.length > 0);
     $hireDir.disabled = directories.length === 0;
     $('hireHint').textContent = !canHire ? 'Terminalen är avstängd i AI Office.'
-      : directories.length === 0 ? 'Lägg först till en projektmapp: + → + Directory i kontoret.' : '';
+      : directories.length === 0 ? 'Lägg först till en projektmapp med "+ Mapp".' : '';
   }
+  $('addDirBtn').addEventListener('click', async () => {
+    const path = prompt('Sökväg till projektmappen, t.ex. C:\\Users\\mixph\\Desktop\\AI-Projekt');
+    if (!path || !path.trim()) return;
+    try {
+      const r = await call('/api/office/directory', 'POST', { path: path.trim() });
+      if (!r.ok) throw new Error(r.reason || 'Kunde inte lägga till mappen');
+      toast('Mappen är tillagd');
+      dirsKey = '';
+      poll();
+    } catch (err) { toast(err.message, true); }
+  });
+
   $('hireForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const ai = $('hireAi').value;

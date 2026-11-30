@@ -32,7 +32,7 @@ import {
 } from './usageLimits.js';
 import { rememberCoder } from './aiOffice/coders.js';
 import { registerAiOfficeRoutes } from './aiOffice/routes.js';
-import { listDirectories } from './directories.js';
+import { listDirectories, saveUserDirectory } from './directories.js';
 import { isTerminalCli, launchCliAgent } from './terminal/cliAgentLauncher.js';
 import { launchStandaloneAgent } from './terminal/standaloneAgentLauncher.js';
 import {
@@ -270,6 +270,29 @@ function registerWhiteboardRoutes(
       privileged,
     });
   }
+
+  // Add a project folder (a user Directory) from HQ.
+  //   POST /api/office/directory  { path, name? } → { ok, reason? }
+  app.post<{ Body: unknown }>('/api/office/directory', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const body = request.body as { path?: unknown; name?: unknown } | null;
+    if (typeof body?.path !== 'string') {
+      reply.code(400).send({ ok: false, reason: 'path required' });
+      return;
+    }
+    const result = saveUserDirectory({
+      path: body.path,
+      name: typeof body.name === 'string' ? body.name : '',
+    });
+    if (!result.ok) {
+      reply.send({ ok: false, reason: result.reason });
+      return;
+    }
+    // Offices with the host's own folders shown get them on their next connect;
+    // the user's list is what changed here.
+    options.store.broadcast({ type: 'directoriesLoaded', directories: listDirectories([]) });
+    reply.send({ ok: true });
+  });
 
   // Hire: start an AI in an office terminal, in one of the Directories.
   //   POST /api/office/hire  { ai: 'claude' | 'freebuff', directoryPath } → { agentId }
