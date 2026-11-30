@@ -35,7 +35,7 @@ export function useOfficeBuilder(getOfficeState: () => OfficeState): void {
         /* the server is away: Freebuff keeps doing what he did */
       }
     };
-    const timer = setInterval(() => void load(), POLL_MS);
+    const timer = setInterval(() => void load(), AI_OFFICE_BUILD_POLL_MS);
     return () => {
       stopped = true;
       clearInterval(timer);
