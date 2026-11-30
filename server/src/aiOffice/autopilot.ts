@@ -173,6 +173,13 @@ export class Autopilot {
     } catch {
       /* none yet */
     }
+    // After a restart: pick up parts left half-way once the office is up again.
+    const later = setTimeout(() => {
+      for (const st of Object.values(this.states)) {
+        if (st.status === 'building' || st.status === 'paused') void this.recover(st).then(() => this.dispatch(st));
+      }
+    }, 20_000);
+    later.unref?.();
   }
 
   private save(): void {
@@ -419,6 +426,7 @@ export class Autopilot {
   /** Hand out the parts that can start: their coder is free and no running part shares a file. */
   private async dispatch(state: AutopilotState): Promise<void> {
     if (state.status !== 'building') return;
+    await this.recover(state);
     const { coders } = this.deps.team(state.project);
     const busyCoders = new Set(state.parts.filter((p) => p.status === 'building' || p.status === 'review').map((p) => p.coder));
     const busyFiles = new Set(
@@ -451,8 +459,10 @@ export class Autopilot {
         if (!coder) continue;
         part.coder = coder.name;
       }
-      await this.sendPart(state, part, coder);
+      // Taken before the await: a second dispatch running meanwhile must not send it too.
+      part.status = 'building';
       busyCoders.add(coder.name);
+      await this.sendPart(state, part, coder);
       for (const f of part.files) busyFiles.add(f.toLowerCase());
     }
     this.save();
@@ -487,7 +497,41 @@ export class Autopilot {
   }
 
   /** Every finished job: the autopilot's own ones go to review. */
+  /** Finished jobs being reviewed right now (in this process). */
+  private handling = new Set<string>();
+
   async onJobFinished(job: Job): Promise<boolean> {
+    if (this.handling.has(job.taskId)) return true;
+    this.handling.add(job.taskId);
+    try {
+      return await this.handleFinished(job);
+    } finally {
+      this.handling.delete(job.taskId);
+    }
+  }
+
+  /**
+   * After a restart a part can be left mid-way: "building" with its job already done
+   * (the report came while nobody listened), or "granskas" with no review running.
+   * Pick them up again; a part whose job is gone starts over.
+   */
+  private async recover(state: AutopilotState): Promise<void> {
+    for (const part of state.parts) {
+      if (part.status !== 'building' && part.status !== 'review') continue;
+      const job = part.taskId ? this.deps.jobs.get(part.taskId) : undefined;
+      if (!job || job.status === 'undone') {
+        part.status = 'todo';
+        this.save();
+        continue;
+      }
+      if (job.status === 'done' && !this.handling.has(job.taskId)) {
+        this.note(state.project, 'System', `Del ${part.id} blev avbruten (omstart) – den ${part.status === 'review' ? 'granskas' : 'tas om hand'} nu.`);
+        void this.onJobFinished(job);
+      }
+    }
+  }
+
+  private async handleFinished(job: Job): Promise<boolean> {
     const state = job.project ? this.states[job.project] : undefined;
     const part = state?.parts.find((p) => p.taskId === job.taskId);
     if (!state || !part) return false;
