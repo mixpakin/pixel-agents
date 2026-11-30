@@ -397,11 +397,18 @@ export function registerAiOfficeRoutes(
   const reviewJob = async (job: Job, staffId: string): Promise<{ text?: string; error?: string }> => {
     const diff = await jobs.diff(job.taskId);
     const brief = job.project ? readBrief(job.project).slice(0, 4000) : '';
+    // An autopilot part: judged by its own task and the VD's goal, which go before the brief.
+    const auto = job.project ? autopilot.view(job.project) : null;
+    const part = auto?.parts.find((p) => p.taskId === job.taskId);
     const answer = await chat.ask(
       staffId,
       'Du granskar en kodares arbete åt VD. Var konkret: vad ser bra ut, vilka buggar eller risker ser du, ' +
-        'och vad bör fixas innan det godkänns. Avsluta med en rad: "Bedömning: Godkänn" eller "Bedömning: Fixa först".',
+        'och vad bör fixas innan det godkänns. Bedöm BARA det den här uppgiften bad om: kräv inte saker som hör till senare delar eller som ingen bett om. ' +
+        'VD:ns mål och uppgiften går före projektbriefen – säger de en annan teknik än briefen (t.ex. HTML5 i stället för Godot) gäller målet. ' +
+        'Avsluta med en rad: "Bedömning: Godkänn" eller "Bedömning: Fixa först".',
       [
+        auto ? `VD:ns mål: ${auto.goal}${auto.brief ? `\nTeknik enligt planen: ${auto.brief}` : ''}` : '',
+        part ? `Den här delen (${part.id}/${auto!.parts.length}): ${part.title} – ${part.detail}` : '',
         `Uppgift: ${job.title}`,
         brief ? `Projektbrief:\n${brief}` : '',
         job.summary ? `Kodarens sammanfattning:\n${job.summary}` : '',
