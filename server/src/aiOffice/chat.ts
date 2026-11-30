@@ -462,7 +462,10 @@ export class AiOfficeChat {
                     'Ni är ett team: kom med idéer och förbättringar, bygg vidare på varandra och säg ifrån när något är en dålig idé. Kort och konkret. ' +
                     (round > 0 ? 'Det här är en ny runda: reagera på vad kollegorna just sa – håll med, bygg vidare eller ifrågasätt. ' : '') +
                     'När ni är överens om vad som ska byggas: säg till VD att trycka "Chefen planerar & bygger". ' +
-                    'Svara konkret om projektet. Vill du att en kodare ska göra något: föreslå det för VD, som skickar det med @Namn.' +
+                    'Svara konkret om projektet. Vill du att en kodare ska göra något: föreslå det för VD, som skickar det med @Namn (använd kodarnas namn exakt som de står i chatten). ' +
+                    'UPPREPA INTE DIG SJÄLV: har du redan sagt något, säg det inte igen och räkna aldrig hur många gånger något sagts. Frågar VD igen eller säger emot: ta det på allvar och svara på ett nytt sätt – förklara, föreslå något annat eller fråga vad VD menar. VD bestämmer, inte ni. ' +
+                    'Var ärlig om vad ni inte vet (ni ser inte filerna på datorn, bara chatten och kodarnas rapporter) – säg det en gång och gissa inte. ' +
+                    'Har du inget nytt att tillföra (du skulle bara hålla med): svara bara PASS.' +
                     (brief ? `\n\nProjektbrief:\n${brief.slice(0, 3000)}` : ''),
                 ),
               },
@@ -472,7 +475,10 @@ export class AiOfficeChat {
             900,
             { kind: 'project', project },
           );
-          if (reply) this.add(member.name, reply, 'project', member.id, project);
+          // "PASS": nothing new to add — no echo of what a colleague just said.
+          if (reply && !/^\W*pass\W*$/i.test(reply.replace(/\*\*[^*]+\*\*:?/g, '').trim())) {
+            this.add(member.name, reply, 'project', member.id, project);
+          }
         }
       } finally {
         if (this.dms.get(key) === abort) this.dms.delete(key);

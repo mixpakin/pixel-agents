@@ -36,7 +36,7 @@ export const TERMINAL_CLIS: Record<
   fcc: { command: 'fcc-claude', provider: fccProvider },
   // Copilot asks before every tool (create a file, run a command); with the
   // office's Skip Permissions on it runs them as Claude does.
-  copilot: { command: 'copilot', provider: copilotProvider, skipPermissionsArgs: ['--allow-all-tools'] },
+  copilot: { command: 'copilot', provider: copilotProvider, skipPermissionsArgs: ['--allow-all-tools', '--allow-all-paths'] },
 };
 export type TerminalCli = keyof typeof TERMINAL_CLIS;
 

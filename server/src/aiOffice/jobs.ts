@@ -50,6 +50,8 @@ export interface Job {
   /** Why there is no snapshot (no git, not a project folder). */
   gitNote?: string;
   sawWorking?: boolean;
+  /** The coder stopped at a question in its terminal (allow this path / run this command?): it waits for the VD. */
+  waiting?: string;
   finishedAt?: number;
   /** The coder's last message (Claude), trimmed. */
   summary?: string;
@@ -65,6 +67,12 @@ const MAX_JOBS = 300;
 const TICK_MS = 2000;
 /** A running job whose coder never started is given up after this. */
 const NEVER_STARTED_MS = 120_000;
+/**
+ * A coder asking before it acts (Copilot's "Allow path access", Claude's "Do you want to …",
+ * a folder-trust question): it is waiting for a person, not done.
+ */
+const APPROVAL_PROMPT =
+  /allow (path|directory|file|url|tool) access|allow this (action|command|tool)|do you want to (proceed|run|allow|make|create|edit|trust)|do you trust the files|approve (this|the)|\(y\/n\)|\[y\/n\]|yes, and don'?t ask|this action may (read|write)/i;
 const SUMMARY_CHARS = 1500;
 const DIFF_CHARS = 20000;
 export const BRIEF_FILE = 'PROJEKT.md';
@@ -200,6 +208,8 @@ export class JobTracker {
     private readonly ptyManager: TerminalSessions | undefined,
     /** A job just finished (its report is written). */
     private readonly onFinish?: (job: Job) => void,
+    /** A coder stopped at a question in its terminal and waits for the VD. */
+    private readonly onWaiting?: (job: Job, question: string) => void,
   ) {
     this.load();
     this.timer = setInterval(() => this.tick(), TICK_MS);
@@ -350,17 +360,45 @@ export class JobTracker {
         continue;
       }
       if (!job.sawWorking && !agent.turnActive && Date.now() - job.sentAt > NEVER_STARTED_MS) {
-        void this.finish(job, 'Kodaren började aldrig jobba – uppgiften kom troligen inte fram (står den kvar i terminalens skrivruta?).');
+        void this.stopped(job, 'Kodaren började aldrig jobba – uppgiften kom troligen inte fram (står den kvar i terminalens skrivruta?).');
         continue;
       }
       if (agent.turnActive) {
-        if (!job.sawWorking) {
+        if (!job.sawWorking || job.waiting) {
           job.sawWorking = true;
+          job.waiting = undefined;
           this.save();
         }
       } else if (job.sawWorking) {
-        void this.finish(job);
+        void this.stopped(job);
       }
+    }
+  }
+
+  private checking = new Set<string>();
+
+  /** The coder went quiet: done — unless it is asking something in its terminal. */
+  private async stopped(job: Job, note?: string): Promise<void> {
+    if (this.checking.has(job.taskId)) return;
+    this.checking.add(job.taskId);
+    try {
+      const lines = (await this.screenLines(job.agentId)).slice(-16);
+      const at = lines.findIndex((l) => APPROVAL_PROMPT.test(l));
+      if (at >= 0) {
+        if (!job.waiting) {
+          job.waiting = lines.slice(at, at + 3).join(' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+          this.save();
+          try {
+            this.onWaiting?.(job, job.waiting);
+          } catch (err) {
+            console.error('[Pixel Agents] AI Office waiting report failed:', err);
+          }
+        }
+        return;
+      }
+      if (job.status === 'running' && !this.finishing.has(job.taskId)) await this.finish(job, note);
+    } finally {
+      this.checking.delete(job.taskId);
     }
   }
 

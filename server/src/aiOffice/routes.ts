@@ -174,6 +174,14 @@ export function registerAiOfficeRoutes(
       job.files ? `Ändrade filer:\n${job.files}` : '',
     ].filter(Boolean);
     chat.projectNote(job.project, coderName(job.agentId), parts.join('\n\n'));
+  }, (job, question) => {
+    // A coder asks before it acts: only the VD can answer (in its terminal).
+    const where = job.project ?? '';
+    const text =
+      `⏸️ ${coderName(job.agentId)} väntar på ditt svar i sin terminal: "${question}". ` +
+      'Klicka på dess kort, läs frågan och svara (t.ex. 1 = Ja). Jobbet fortsätter sen av sig självt. ' +
+      'Vill du slippa frågorna: slå på Skip Permissions i Inställningar och starta om kodaren.';
+    if (where) chat.projectNote(where, 'System', text);
   });
   const discussions = new CoderDiscussions(jobs, (project, from, text) => chat.projectNote(project, from, text));
   const autopilot = new Autopilot({

@@ -172,6 +172,7 @@ export class Autopilot {
       'Du är projektledare för AI-kodare som bygger åt VD. Dela upp målet i 2–6 delar som byggs i ordning; ' +
         'varje del ska gå att bygga och testa för sig och säga vilka filer den skapar eller ändrar (relativa sökvägar i projektmappen). ' +
         'Första delen lägger grunden (t.ex. index.html + spelloop) så att resten kan bygga vidare. Håll det enkelt och körbart i webbläsaren om inget annat sägs. ' +
+        'VD:ns MÅL GÄLLER FÖRST: säger målet en teknik (t.ex. HTML5/Canvas, Godot, Python) så använder du den, även om briefen eller chatten säger något annat. ' +
         'Ge varje del till den kodare som passar bäst (styrkor och kvot står nedan; ge inget till en kodare vars kvot är slut, och lägg mest på de som har mycket kvar). ' +
         'Svara ENDAST med JSON: {"brief":"teknik, stil och regler i några rader","parts":[{"title":"kort","detail":"vad som ska göras, konkret","files":["index.html"],"coder":"exakt namn ur listan"}]}',
       [
@@ -225,12 +226,19 @@ export class Autopilot {
     const state = this.states[project];
     if (!state || state.status !== 'approve') return { ok: false, error: 'ingen plan väntar på godkännande' };
     state.status = 'building';
-    if (state.brief && !readBrief(project).trim()) {
-      try {
+    try {
+      const old = readBrief(project);
+      if (state.brief && !old.trim()) {
         writeBrief(project, `# ${path.basename(project)}\n\n## Mål\n${state.goal}\n\n## Teknik och stil\n${state.brief}\n`);
-      } catch {
-        /* the coders get the plan in their tasks anyway */
+      } else if (state.brief) {
+        // The approved plan wins over an older brief (it may name another technology):
+        // its section, kept last, says so; the VD's own text above stays.
+        const head = '## Gäller nu (senast godkända plan – går före det som står ovanför)';
+        const kept = old.split(head)[0].trimEnd();
+        writeBrief(project, `${kept}\n\n${head}\nMål: ${state.goal}\n\n${state.brief}\n`);
       }
+    } catch {
+      /* the coders get the plan in their tasks anyway */
     }
     this.save();
     this.deps.note(project, 'System', 'Planen är godkänd – autopiloten delar ut delarna till kodarna.');
