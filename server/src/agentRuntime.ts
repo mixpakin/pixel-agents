@@ -93,6 +93,9 @@ export class AgentRuntime {
   constructor(
     private readonly store: AgentStateStore,
     private readonly provider: HookProvider,
+    /** Further hook providers (Codex, …) whose events this runtime receives.
+     *  Their sessions become hooks-only agents; `provider` owns the scanners. */
+    otherProviders: readonly HookProvider[] = [],
   ) {
     // Wire module-level dependencies
     setDismissalTracker(this.dismissalTracker);
@@ -160,6 +163,7 @@ export class AgentRuntime {
       provider,
       new SessionRouter(),
       this.watchAllSessions,
+      otherProviders,
     );
 
     // Wire hook lifecycle callbacks to shared agent operations
@@ -203,7 +207,12 @@ export class AgentRuntime {
             }
           }
         }
-        if (!isTrackedProjectDir(projectDir) && !this.watchAllSessions.current) {
+        // A hooks-only session (no transcript: Codex and other non-Claude
+        // CLIs) is always adopted. The tracking gate compares Claude project
+        // folders, which such a session can never match, and installing that
+        // CLI's hooks was itself the opt-in to see its sessions.
+        const hooksOnly = !transcriptPath;
+        if (!hooksOnly && !isTrackedProjectDir(projectDir) && !this.watchAllSessions.current) {
           console.log(
             `[Pixel Agents] Hook: external session ${sessionId.slice(0, 8)}... not adopted ` +
               `(project untracked, Watch All Sessions off)`,

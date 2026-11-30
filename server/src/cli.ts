@@ -36,7 +36,9 @@ import {
 import { FileStateAdapter } from './fileStateAdapter.js';
 import {
   claudeProvider,
+  codexProvider,
   copyHookScript,
+  copyProviderHookScript,
   hookProviderById,
   hookProviders,
 } from './providers/index.js';
@@ -320,7 +322,7 @@ async function main(): Promise<void> {
 
   try {
     // Create runtime first (before server.start, so we can pass it in)
-    const runtime = new AgentRuntime(store, claudeProvider);
+    const runtime = new AgentRuntime(store, claudeProvider, [codexProvider]);
 
     // Agents whose terminals outlived the last server (--pty-host): back in
     // the office before any browser connects.
@@ -353,10 +355,11 @@ async function main(): Promise<void> {
         // to the Claude provider alone; another provider's install must
         // neither copy it nor be blocked by it.
         grantHooksConsent(provider.id);
-        if (
-          provider.id === claudeProvider.id &&
-          !copyHookScriptOrReport(packageRoot, ' (user toggle)')
-        ) {
+        // Each provider's entries run its own bundled script: copy it first.
+        if (!copyProviderHookScript(provider.id, packageRoot)) {
+          console.error(
+            `[Pixel Agents] ${provider.displayName} hooks NOT installed (user toggle): hook script missing.`,
+          );
           return;
         }
         try {
@@ -482,6 +485,26 @@ async function main(): Promise<void> {
       console.log(
         '[Pixel Agents] Hooks disabled — enable "Instant Detection (Hooks)" in the UI settings to install them.',
       );
+    }
+
+    // Other providers (Codex): re-install on startup only when the user already
+    // said yes once — the first ask happens in the browser, per provider. A
+    // re-install refreshes the script and keeps the entries current.
+    for (const provider of hookProviders) {
+      if (provider.id === claudeProvider.id) continue;
+      if (!getHooksEnabled(provider.id) || getHooksConsent(provider.id) !== 'granted') continue;
+      if (!copyProviderHookScript(provider.id, packageRoot)) {
+        console.error(
+          `[Pixel Agents] ${provider.displayName} hooks NOT installed: hook script missing.`,
+        );
+        continue;
+      }
+      try {
+        await provider.installHooks(`http://127.0.0.1:${config.port}`, config.token);
+        console.log(`[Pixel Agents] ${provider.displayName} hooks installed`);
+      } catch (err) {
+        console.error(`[Pixel Agents] ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
 
     // Start scanning for external sessions (Claude running in user's terminal)

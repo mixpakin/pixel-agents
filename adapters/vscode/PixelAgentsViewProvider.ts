@@ -66,7 +66,8 @@ import { applyConsentChoice } from '../../server/src/providers/hook/consentExecu
 import { hooksConsentRequest } from '../../server/src/providers/hook/consentGate.js';
 import {
   claudeProvider,
-  copyHookScript,
+  codexProvider,
+  copyProviderHookScript,
   hookProviderById,
   hookProviders,
 } from '../../server/src/providers/index.js';
@@ -206,7 +207,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
     });
 
     // Create shared runtime (owns timer Maps, scanners, hook handler, dismissal tracker)
-    this.runtime = new AgentRuntime(this.store, claudeProvider);
+    this.runtime = new AgentRuntime(this.store, claudeProvider, [codexProvider]);
 
     this.initServer();
   }
@@ -308,9 +309,9 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
     port: number | undefined,
     token: string | undefined,
   ): Promise<void> {
-    // The bundled claude-hook.js script belongs to the Claude provider alone;
-    // another provider's install must neither copy it nor be blocked by it.
-    if (provider.id === claudeProvider.id && !copyHookScript(this.context.extensionPath)) {
+    // Each provider's entries run its own bundled script (claude-hook.js,
+    // codex-hook.js): copy that one, and only that one.
+    if (!copyProviderHookScript(provider.id, this.context.extensionPath)) {
       vscode.window.showErrorMessage(
         'Pixel Agents: could not install the hook script — hooks not installed.',
       );

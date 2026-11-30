@@ -8,3 +8,6 @@
 
 # VS Code extension package
 *.vsix binary
+
+# Windows batch files need CRLF (labels and goto break with LF)
+*.bat text eol=crlf

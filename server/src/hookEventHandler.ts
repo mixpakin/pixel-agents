@@ -70,6 +70,10 @@ export class HookEventHandler {
     private provider: HookProvider,
     private sessionRouter: SessionRouter,
     private watchAllSessionsRef?: { current: boolean },
+    /** Further providers whose hook events this handler also receives (e.g.
+     *  Codex beside Claude). Events are normalized by the provider that sent
+     *  them; `provider` above stays the default and owns team handling. */
+    private otherProviders: readonly HookProvider[] = [],
   ) {
     if (provider.protocolVersion !== HookEventHandler.SUPPORTED_PROTOCOL_VERSION) {
       console.warn(
@@ -78,6 +82,12 @@ export class HookEventHandler {
           `Events from this provider will be dropped.`,
       );
     }
+  }
+
+  /** The provider that sent an event (by its URL id), else the default one. */
+  private providerFor(providerId: string | undefined): HookProvider {
+    if (!providerId || providerId === this.provider.id) return this.provider;
+    return this.otherProviders.find((p) => p.id === providerId) ?? this.provider;
   }
 
   /** Merged set of tool names that spawn subagents (teammates + within-turn subagents
@@ -131,7 +141,8 @@ export class HookEventHandler {
    * @param event - The hook event payload from the CLI tool
    */
   handleEvent(_providerId: string, event: HookEvent): void {
-    if (this.provider.protocolVersion !== HookEventHandler.SUPPORTED_PROTOCOL_VERSION) {
+    const provider = this.providerFor(_providerId);
+    if (provider.protocolVersion !== HookEventHandler.SUPPORTED_PROTOCOL_VERSION) {
       return; // version mismatch already logged in constructor
     }
     // ── Provider normalization boundary ───────────────────────────────────────
@@ -141,7 +152,7 @@ export class HookEventHandler {
     // uses the normalized AgentEvent.kind. Raw `event.*` reads are still allowed in a few
     // places for provider-specific metadata that AgentEvent doesn't capture (transcript_path,
     // cwd for external-session adoption; event-specific teammate identity for routing).
-    const normalized = this.provider.normalizeHookEvent(event);
+    const normalized = provider.normalizeHookEvent(event);
     if (!normalized) return; // unknown / uninteresting event -- silently drop
     const normEvent = normalized.event;
     const eventName = event.hook_event_name; // retained for logs only
@@ -317,6 +328,11 @@ export class HookEventHandler {
     if (!agent) return;
 
     agent.hookDelivered = true;
+    // Remember which CLI this agent runs, so its tool labels come from the
+    // right provider. Claude agents keep the default (undefined = 'claude').
+    if (agent.providerId === undefined && provider !== this.provider) {
+      agent.providerId = provider.id;
+    }
     if (debug)
       console.log(
         `[Pixel Agents] Hook: Agent ${agentId} - ${eventName} (session=${event.session_id.slice(0, 8)}...)`,
@@ -416,7 +432,7 @@ export class HookEventHandler {
   ): void {
     const toolName = normEvent.toolName;
     const toolInput = (normEvent.input as Record<string, unknown> | undefined) ?? {};
-    const status = this.provider.formatToolStatus(toolName, toolInput);
+    const status = this.providerFor(agent.providerId).formatToolStatus(toolName, toolInput);
     const hookToolId = `hook-${Date.now()}`;
 
     // Track for PostToolUse/SubagentStart correlation (always, even if suppressed below).
