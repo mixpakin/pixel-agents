@@ -1399,13 +1399,15 @@ body.embed .msg { max-width: 92%; }
     if (key !== dirsKey && document.activeElement !== $hireDir) {
       dirsKey = key;
       const keep = $hireDir.value;
-      $hireDir.replaceChildren(...directories.map((d) => el('option', { value: d.path }, d.name)));
-      if (directories.some((d) => d.path === keep)) $hireDir.value = keep;
+      $hireDir.replaceChildren(
+        el('option', { value: '_kontor' }, 'Kontoret (fast anställd, inget projekt)'),
+        ...directories.map((d) => el('option', { value: d.path }, d.name)),
+      );
+      if (keep && (keep === '_kontor' || directories.some((d) => d.path === keep))) $hireDir.value = keep;
     }
-    $('hireBtn').disabled = !(canHire && directories.length > 0);
-    $hireDir.disabled = directories.length === 0;
-    $('hireHint').textContent = !canHire ? 'Terminalen är avstängd i AI Office.'
-      : directories.length === 0 ? 'Lägg först till en projektmapp med "+ Mapp".' : '';
+    $('hireBtn').disabled = !canHire;
+    $hireDir.disabled = false;
+    $('hireHint').textContent = !canHire ? 'Terminalen är avstängd i AI Office.' : '';
   }
   $('addDirBtn').addEventListener('click', async () => {
     const path = prompt('Sökväg till projektmappen, t.ex. C:\\Users\\mixph\\Desktop\\AI-Projekt');

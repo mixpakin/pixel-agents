@@ -148,8 +148,11 @@ export function relaunchCoders(deps: Deps): number {
     // A project's temporary copy: started again when the project gets work.
     if (coder.temporary) continue;
     if (!fs.existsSync(coder.directoryPath)) {
-      console.warn(`[Pixel Agents] AI Office: ${coder.directoryPath} is gone; ${coder.name ?? coder.ai} not restarted.`);
-      continue;
+      // Its project folder was deleted: a standing coder carries on in the office's own folder.
+      console.warn(`[Pixel Agents] AI Office: ${coder.directoryPath} is gone; ${coder.name ?? coder.ai} moves to _Kontor.`);
+      coder.directoryPath = officeHome();
+      delete coder.sessionId;
+      delete coder.transcript;
     }
     let agentId: number | null;
     if (coder.ai === 'claude') {

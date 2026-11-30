@@ -350,6 +350,44 @@ function registerWhiteboardRoutes(
     reply.send({ ok: true, path: dir });
   });
 
+  /**
+   * Close every coder working in `dir` (the whole process tree on Windows, or
+   * its child keeps the folder) and return the office's standing ones — the
+   * caller starts those again in the office's own folder (bringHome).
+   */
+  const releaseCoders = async (dir: string): Promise<Array<{ ai: CoderAi; name?: string }>> => {
+    const inFolder = new Set(codersInFolder(dir));
+    for (const [id, agent] of options.store) {
+      if (agent.projectDir && path.resolve(agent.projectDir).toLowerCase().startsWith(path.resolve(dir).toLowerCase())) {
+        inFolder.add(id);
+      }
+    }
+    const standing: Array<{ ai: CoderAi; name?: string }> = [];
+    for (const id of inFolder) {
+      const saved = coderOf(id);
+      if (saved && !saved.temporary) standing.push({ ai: saved.ai, name: options.store.get(id)?.agentName });
+      const pid = options.ptyManager?.get(id)?.pid;
+      if (pid && process.platform === 'win32') {
+        await new Promise<void>((resolve) =>
+          execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => resolve()),
+        );
+      }
+      options.ptyManager?.dispose(id);
+      options.runtime?.closeAgent(id);
+      forgetCoder(id);
+    }
+    if (inFolder.size) await new Promise((res) => setTimeout(res, 2500));
+    return standing;
+  };
+  const bringHome = (standing: Array<{ ai: CoderAi; name?: string }>) => {
+    const { runtime, ptyManager, store } = options;
+    if (!runtime || !ptyManager) return;
+    const bypass = store.getAdapter()?.getSetting<boolean>('pixel-agents.bypassPermissions', false) === true;
+    for (const c of standing) {
+      hireCoder({ store, runtime, ptyManager, claudeProvider, bypassPermissions: bypass }, c.ai, officeHome(), c.name);
+    }
+  };
+
   /** Every office redraws after a project's room came or went. */
   const broadcastRoom = (change: RoomChange | null) => {
     if (!change) return;
@@ -372,12 +410,9 @@ function registerWhiteboardRoutes(
       reply.send({ ok: false, reason: result.reason });
       return;
     }
-    // The project's own copies of the coders go with it (the folder stays).
-    for (const id of codersInFolder(raw)) {
-      options.ptyManager?.dispose(id);
-      options.runtime?.closeAgent(id);
-      forgetCoder(id);
-    }
+    // The project's copies of the coders go with it; the office's standing
+    // coders that worked there move to the office's own folder.
+    bringHome(await releaseCoders(raw));
     broadcastRoom(removeRoom(raw, projectName));
     options.store.broadcast({ type: 'directoriesLoaded', directories: listDirectories([]) });
     reply.send({ ok: true });
@@ -405,38 +440,9 @@ function registerWhiteboardRoutes(
       return;
     }
     // The coders working in the folder hold it open (Windows won't delete a
-    // process's working directory): close them first.
-    const inFolder = new Set(codersInFolder(dir));
-    for (const [id, agent] of options.store) {
-      if (agent.projectDir && path.resolve(agent.projectDir).toLowerCase().startsWith(dir.toLowerCase())) inFolder.add(id);
-    }
-    // The office's standing coders (not a project's copies) move to the
-    // office's own folder instead of leaving with the project.
-    const standing: Array<{ ai: CoderAi; name?: string }> = [];
-    for (const id of inFolder) {
-      const saved = coderOf(id);
-      if (saved && !saved.temporary) standing.push({ ai: saved.ai, name: options.store.get(id)?.agentName });
-      // Windows: the CLI runs under cmd.exe; killing only the shell leaves its
-      // child holding the folder (EPERM) — end the whole process tree.
-      const pid = options.ptyManager?.get(id)?.pid;
-      if (pid && process.platform === 'win32') {
-        await new Promise<void>((resolve) =>
-          execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => resolve()),
-        );
-      }
-      options.ptyManager?.dispose(id);
-      options.runtime?.closeAgent(id);
-      forgetCoder(id);
-    }
-    if (inFolder.size) await new Promise((r) => setTimeout(r, 2500));
-    const bringBack = () => {
-      const { runtime, ptyManager, store } = options;
-      if (!runtime || !ptyManager) return;
-      const bypass = store.getAdapter()?.getSetting<boolean>('pixel-agents.bypassPermissions', false) === true;
-      for (const c of standing) {
-        hireCoder({ store, runtime, ptyManager, claudeProvider, bypassPermissions: bypass }, c.ai, officeHome(), c.name);
-      }
-    };
+    // process's working directory): close them first; the standing ones come back home.
+    const standing = await releaseCoders(dir);
+    const bringBack = () => bringHome(standing);
     try {
       // Async: the sync version retries by blocking the whole server (it
       // froze for minutes on a locked folder).
@@ -470,7 +476,11 @@ function registerWhiteboardRoutes(
     }
     // Only a Directory the user added may be launched into: the page never
     // names an arbitrary path to run a CLI in.
-    const known = listDirectories([]).find((d) => d.path === directoryPath);
+    // "_kontor": the office's own folder, outside every project.
+    const known =
+      directoryPath === '_kontor'
+        ? { path: officeHome(), name: '_Kontor' }
+        : listDirectories([]).find((d) => d.path === directoryPath);
     if (typeof directoryPath !== 'string' || !known) {
       reply.code(400).send({ error: 'unknown directory' });
       return;
