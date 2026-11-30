@@ -32,13 +32,6 @@ export const LLM_SERVICES: readonly LlmService[] = [
     keyUrl: 'https://aistudio.google.com/apikey',
   },
   {
-    id: 'github',
-    label: 'GitHub Models (gratis med GitHub-token)',
-    baseUrl: 'https://models.github.ai/inference',
-    defaultModel: 'openai/gpt-4.1',
-    keyUrl: 'https://github.com/settings/personal-access-tokens/new',
-  },
-  {
     id: 'deepseek',
     label: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',
