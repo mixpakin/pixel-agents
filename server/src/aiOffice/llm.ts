@@ -26,7 +26,7 @@ export const LLM_SERVICES: readonly LlmService[] = [
     id: 'gemini',
     label: 'Google Gemini (AI Studio, gratis)',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    defaultModel: 'gemini-2.5-flash',
+    defaultModel: 'gemini-3.8-flash',
     keyUrl: 'https://aistudio.google.com/apikey',
   },
   {
