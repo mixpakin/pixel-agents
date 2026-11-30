@@ -43,6 +43,13 @@ export interface WhiteboardAgent {
   canSend: boolean;
 }
 
+/** How each CLI is named on the board. */
+const STAFF_TITLES: Record<string, string> = {
+  claude: 'Claude',
+  codex: 'GPT',
+  freebuff: 'Freebuff',
+};
+
 const FILE_NAME = 'whiteboard.json';
 const MAX_TASKS = 500;
 const MAX_TITLE_CHARS = 500;
@@ -112,7 +119,7 @@ export function whiteboardAgents(
   for (const [id, agent] of store) {
     if (agent.leadAgentId !== undefined) continue; // teammates follow their lead
     const providerId = agent.providerId ?? 'claude';
-    const who = providerId === 'codex' ? 'GPT' : 'Claude';
+    const who = STAFF_TITLES[providerId] ?? providerId;
     const where = agent.agentName ?? agent.directoryName;
     agents.push({
       id,

@@ -69,6 +69,9 @@ a.back:hover { text-decoration: underline; }
   border-bottom: 2px solid var(--border);
 }
 .add input { flex: 1 1 280px; min-width: 0; }
+.hire { align-items: center; }
+.hire .label { color: var(--muted); }
+.hire .hint { color: var(--muted); font-size: 13px; }
 .board {
   display: grid; grid-template-columns: repeat(5, minmax(220px, 1fr)); gap: 12px;
   padding: 16px 18px 40px; overflow-x: auto;
@@ -117,6 +120,17 @@ a.back:hover { text-decoration: underline; }
   <a class="back" id="back" href="/">← Tillbaka till kontoret</a>
 </header>
 
+<form class="add hire" id="hireForm" autocomplete="off">
+  <span class="label">Anställ:</span>
+  <select id="hireAi" aria-label="Vilken AI">
+    <option value="claude">Claude</option>
+    <option value="freebuff">Freebuff</option>
+  </select>
+  <select id="hireDir" aria-label="I vilken mapp"></select>
+  <button class="primary" type="submit" id="hireBtn">Anställ</button>
+  <span class="hint" id="hireHint"></span>
+</form>
+
 <form class="add" id="addForm" autocomplete="off">
   <input id="newTitle" maxlength="500" placeholder="Ny uppgift, t.ex. &quot;Gör bokningsformuläret mobilvänligt&quot;" aria-label="Ny uppgift">
   <select id="newAgent" aria-label="Ge till"></select>
@@ -144,6 +158,8 @@ a.back:hover { text-decoration: underline; }
 
   let tasks = [];
   let agents = [];
+  let directories = [];
+  let canHire = false;
   let lastRendered = '';
   /** Tasks whose agent was seen working after the task was sent. */
   const workedSinceSend = new Set();
@@ -390,10 +406,59 @@ a.back:hover { text-decoration: underline; }
     render(true);
   });
 
+  const $hireDir = document.getElementById('hireDir');
+  const $hireBtn = document.getElementById('hireBtn');
+  const $hireHint = document.getElementById('hireHint');
+  let lastDirs = '';
+
+  function renderHire() {
+    const key = JSON.stringify(directories);
+    if (key !== lastDirs && document.activeElement !== $hireDir) {
+      lastDirs = key;
+      const keep = $hireDir.value;
+      $hireDir.replaceChildren(...directories.map((d) => el('option', { value: d.path }, d.name)));
+      if (directories.some((d) => d.path === keep)) $hireDir.value = keep;
+    }
+    const ready = canHire && directories.length > 0;
+    $hireBtn.disabled = !ready;
+    $hireDir.disabled = directories.length === 0;
+    $hireHint.textContent = !canHire
+      ? 'Terminalen är avstängd i AI Office.'
+      : directories.length === 0
+        ? 'Lägg först till en projektmapp: + → + Directory i kontoret.'
+        : '';
+  }
+
+  document.getElementById('hireForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const ai = document.getElementById('hireAi').value;
+    const directoryPath = $hireDir.value;
+    if (!directoryPath) return;
+    $hireBtn.disabled = true;
+    try {
+      const res = await fetch(api('/api/office/hire'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ai, directoryPath }),
+      });
+      if (!res.ok) throw new Error();
+      const name = ai === 'freebuff' ? 'Freebuff' : 'Claude';
+      toast(`${name} är anställd! Den syns i kontoret om en stund.`);
+      setTimeout(() => poll(false), 1500);
+    } catch {
+      toast('Kunde inte anställa – är programmet installerat (t.ex. npm i -g freebuff)?', true);
+    } finally {
+      $hireBtn.disabled = false;
+    }
+  });
+
   async function poll(first) {
     try {
       const data = await load();
       agents = data.agents || [];
+      directories = data.directories || [];
+      canHire = !!data.canHire;
+      renderHire();
       // The first load takes the saved board; later polls only refresh the
       // staff (this page owns the tasks while it is open).
       if (first) tasks = data.tasks || [];

@@ -21,7 +21,7 @@ import {
   WS_CLOSE_UNAUTHORIZED,
 } from './constants.js';
 import { applyReportedContext } from './contextUsage.js';
-import { hookProviderById } from './providers/index.js';
+import { claudeProvider, hookProviderById } from './providers/index.js';
 import { registerTerminalRoutes } from './terminal/terminalRoutes.js';
 import type { TerminalSessions } from './terminal/terminalSessions.js';
 import type { AgentState } from './types.js';
@@ -30,6 +30,9 @@ import {
   recordUsageReport,
   usageLimitsMessage,
 } from './usageLimits.js';
+import { listDirectories } from './directories.js';
+import { isTerminalCli, launchCliAgent } from './terminal/cliAgentLauncher.js';
+import { launchStandaloneAgent } from './terminal/standaloneAgentLauncher.js';
 import {
   loadWhiteboard,
   parseWhiteboardTasks,
@@ -220,6 +223,9 @@ function registerWhiteboardRoutes(
     reply.send({
       tasks: loadWhiteboard(),
       agents: whiteboardAgents(options.store, options.ptyManager),
+      // Where staff can be hired into: the user's Directories (the + drawer's).
+      directories: listDirectories([]).map((d) => ({ name: d.name, path: d.path })),
+      canHire: !!options.runtime && !!options.ptyManager?.isAvailable(),
     });
   });
 
@@ -251,6 +257,45 @@ function registerWhiteboardRoutes(
       return;
     }
     reply.send({ sent: sendTaskToAgent(options.ptyManager, agentId, text) });
+  });
+
+  // Hire: start an AI in an office terminal, in one of the Directories.
+  //   POST /api/office/hire  { ai: 'claude' | 'freebuff', directoryPath } → { agentId }
+  app.post<{ Body: unknown }>('/api/office/hire', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const body = request.body as { ai?: unknown; directoryPath?: unknown } | null;
+    const ai = body?.ai;
+    const directoryPath = body?.directoryPath;
+    const { runtime, ptyManager, store } = options;
+    if (!runtime || !ptyManager) {
+      reply.code(503).send({ error: 'terminal unavailable' });
+      return;
+    }
+    // Only a Directory the user added may be launched into: the page never
+    // names an arbitrary path to run a CLI in.
+    const known = listDirectories([]).find((d) => d.path === directoryPath);
+    if (typeof directoryPath !== 'string' || !known) {
+      reply.code(400).send({ error: 'unknown directory' });
+      return;
+    }
+    let agentId: number | null = null;
+    if (ai === 'claude') {
+      const bypass = store.getAdapter()?.getSetting<boolean>('pixel-agents.bypassPermissions', false);
+      agentId = launchStandaloneAgent(
+        { store, runtime, ptyManager, provider: claudeProvider },
+        { directoryPath: known.path, bypassPermissions: bypass === true },
+      );
+    } else if (isTerminalCli(ai)) {
+      agentId = launchCliAgent({ store, runtime, ptyManager }, ai, { directoryPath: known.path });
+    } else {
+      reply.code(400).send({ error: 'unknown ai' });
+      return;
+    }
+    if (agentId === null) {
+      reply.code(500).send({ error: 'launch failed' });
+      return;
+    }
+    reply.send({ agentId });
   });
 }
 
