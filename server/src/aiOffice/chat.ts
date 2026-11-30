@@ -153,6 +153,17 @@ export function parseIdeas(text: string, max: number): MeetingIdea[] {
     .map((l) => ({ title: l.slice(0, 200), detail: '' }));
 }
 
+/** Two replies saying much the same (most of their words shared). */
+function sameGist(a: string, b: string): boolean {
+  const words = (t: string) => new Set(t.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []);
+  const x = words(a);
+  const y = words(b);
+  if (x.size === 0 || y.size === 0) return false;
+  let shared = 0;
+  for (const w of x) if (y.has(w)) shared++;
+  return shared / Math.min(x.size, y.size) >= 0.6;
+}
+
 export class AiOfficeChat {
   settings: ChatSettings = { ...DEFAULT_CHAT_SETTINGS };
   log: ChatEntry[] = [];
@@ -444,9 +455,15 @@ export class AiOfficeChat {
     const run = { calls: 0, abort };
     void (async () => {
       try {
-        for (let round = 0; round < this.settings.chatRounds; round++)
+        // Who said what in this run: a member speaks again only after someone
+        // else said something new, and never the same thing twice.
+        const said = new Map<string, string[]>();
+        let lastSpeaker: string | undefined;
+        for (let round = 0; round < this.settings.chatRounds; round++) {
+        let spoke = false;
         for (const member of answerers) {
           if (abort.signal.aborted || run.calls >= this.settings.maxCalls) return;
+          if (round > 0 && (lastSpeaker === undefined || lastSpeaker === member.id)) continue;
           const history = this.log
             .filter((e) => e.id >= this.memoryFrom && e.kind === 'project' && e.project === project && e.at >= projectBirth(project))
             .slice(-CONTEXT_LINES)
@@ -482,8 +499,15 @@ export class AiOfficeChat {
           );
           // "PASS": nothing new to add — no echo of what a colleague just said.
           if (reply && !/^\W*pass\W*$/i.test(reply.replace(/\*\*[^*]+\*\*:?/g, '').trim())) {
+            const mine = said.get(member.id) ?? [];
+            if (mine.some((earlier) => sameGist(earlier, reply))) continue; // the same answer again
+            said.set(member.id, [...mine, reply]);
             this.add(member.name, reply, 'project', member.id, project);
+            lastSpeaker = member.id;
+            spoke = true;
           }
+        }
+        if (!spoke) break; // everyone passed: the conversation is over
         }
       } finally {
         if (this.dms.get(key) === abort) this.dms.delete(key);

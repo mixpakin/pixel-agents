@@ -40,6 +40,8 @@ export interface SavedCoder {
   transcript?: string;
   /** Started by the office for one project's work: closed when idle, never brought back. */
   temporary?: boolean;
+  /** A temporary Claude closed while idle: the next one in its folder resumes its session. */
+  parked?: boolean;
 }
 
 interface Deps {
@@ -124,6 +126,27 @@ export function forgetCoder(agentId: number): void {
   if (!key) return;
   keyByAgent.delete(agentId);
   save(load().filter((c) => c.key !== key));
+}
+
+/**
+ * A temporary coder closed for being idle. A Claude keeps its record (session
+ * and transcript) so the next one started in the same folder resumes it: one
+ * conversation that remembers, instead of a fresh one per task. Others are forgotten.
+ */
+export function parkCoder(agentId: number): void {
+  const key = keyByAgent.get(agentId);
+  if (!key) return;
+  keyByAgent.delete(agentId);
+  const coders = load();
+  const coder = coders.find((c) => c.key === key);
+  if (!coder || coder.ai !== 'claude' || !coder.sessionId || !coder.transcript) {
+    save(coders.filter((c) => c.key !== key));
+    return;
+  }
+  coder.parked = true;
+  // One parked Claude per folder: the newest.
+  const dir = path.resolve(coder.directoryPath).toLowerCase();
+  save(coders.filter((c) => c.key === key || !(c.parked && path.resolve(c.directoryPath).toLowerCase() === dir)));
 }
 
 /** Keep a coder's name for its next start. */
@@ -222,11 +245,30 @@ export function hireCoder(
   temporary = false,
 ): number | null {
   const { store, runtime, ptyManager } = deps;
+  // A project's Claude closed while idle comes back as the same conversation.
+  const dir = path.resolve(directoryPath).toLowerCase();
+  const parked =
+    ai === 'claude' && temporary
+      ? load().find(
+          (c) =>
+            c.parked &&
+            c.ai === 'claude' &&
+            path.resolve(c.directoryPath).toLowerCase() === dir &&
+            !!c.sessionId &&
+            !!c.transcript &&
+            fs.existsSync(c.transcript),
+        )
+      : undefined;
   const agentId =
     ai === 'claude'
       ? launchStandaloneAgent(
           { store, runtime, ptyManager, provider: deps.claudeProvider },
-          { directoryPath, bypassPermissions: deps.bypassPermissions, model: CLAUDE_PRO_MODEL },
+          {
+            directoryPath,
+            bypassPermissions: deps.bypassPermissions,
+            model: CLAUDE_PRO_MODEL,
+            ...(parked ? { palette: parked.palette, resume: { sessionId: parked.sessionId!, transcript: parked.transcript! } } : {}),
+          },
         )
       : launchCliAgent({ store, runtime, ptyManager }, ai, { directoryPath, skipPermissions: deps.bypassPermissions });
   if (agentId === null) return null;
@@ -234,6 +276,17 @@ export function hireCoder(
   if (agent && name) {
     agent.agentName = name;
     store.broadcast({ type: 'agentTeamInfo', id: agentId, agentName: name });
+  }
+  if (parked) {
+    const coders = load();
+    const saved = coders.find((c) => c.key === parked.key);
+    if (saved) {
+      delete saved.parked;
+      if (name) saved.name = name;
+      save(coders);
+      keyByAgent.set(agentId, saved.key);
+      return agentId;
+    }
   }
   rememberCoder(store, agentId, ai, directoryPath, temporary);
   return agentId;

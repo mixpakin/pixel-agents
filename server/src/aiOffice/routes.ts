@@ -25,7 +25,7 @@ import type { Job } from './jobs.js';
 import { BRIEF_FILE, JobTracker, knownProject, readBrief, writeBrief } from './jobs.js';
 import { chatCompletion, cleanApiKey, LLM_SERVICES, serviceById } from './llm.js';
 import { loadOrg, parseLevels, saveOrgLevels, subordinatesOf } from './org.js';
-import { codersIn, codersInFolder, coderOf, forgetCoder, hireCoder, type CoderAi } from './coders.js';
+import { codersIn, codersInFolder, coderOf, forgetCoder, hireCoder, parkCoder, type CoderAi } from './coders.js';
 
 /** A project copy of a coder (Freebuff-<projekt>) idle this long is closed. */
 const TEMP_CODER_IDLE_MS = 10 * 60_000;
@@ -297,8 +297,8 @@ export function registerAiOfficeRoutes(
       const name = agent.agentName ?? `Kodare #${id}`;
       ptyManager?.dispose(id);
       runtime.closeAgent(id);
-      forgetCoder(id);
-      chat.projectNote(saved.directoryPath, 'System', `${name} var ledig i ${TEMP_CODER_IDLE_MS / 60000} minuter och stängdes. Den startar igen när projektet får nytt jobb.`);
+      parkCoder(id);
+      chat.projectNote(saved.directoryPath, 'System', `${name} var ledig i ${TEMP_CODER_IDLE_MS / 60000} minuter och stängdes. Den startar igen när projektet får nytt jobb${saved.ai === 'claude' ? ' – i samma samtal, så den minns vad den gjort' : ''}.`);
     }
   }, 60_000);
   reaper.unref?.();
