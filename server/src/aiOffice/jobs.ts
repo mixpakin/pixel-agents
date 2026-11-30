@@ -277,7 +277,12 @@ export class JobTracker {
     const brief =
       dir && readBrief(dir).trim() ? `Läs ${path.join(dir, BRIEF_FILE)} först (mål och teknik). ` : '';
     // The task first: CLIs title the conversation after the start of the prompt.
-    const prompt = `${input.text} — (${where}${brief}När du är klar: skriv en kort sammanfattning av vad du gjorde.)`;
+    // PROJEKT.md is the project's shared memory: a coder that changed something records it there.
+    const keep =
+      brief && !input.discussion && !input.talk
+        ? `Uppdatera sedan "## Status" (vad som är klart) och "## Nästa steg" i ${BRIEF_FILE} – skapa avsnitten om de saknas, ändra inget annat i filen. `
+        : '';
+    const prompt = `${input.text} — (${where}${brief}När du är klar: ${keep}skriv en kort sammanfattning av vad du gjorde.)`;
     const job: Job = {
       taskId: input.taskId,
       agentId: input.agentId,

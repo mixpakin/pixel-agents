@@ -421,6 +421,19 @@ details.more[open] > summary { margin-bottom: 8px; }
         <button type="button" id="pcTalkAll" title="Chatt-AI:erna svarar igen när du skriver">💬 Prata med alla igen</button>
       </div>
     </details>
+    <div class="box" id="pcPromptBox" style="display:none">
+      <h3 id="pcPromptTitle">📝 Kod-prompt</h3>
+      <div class="hint">Färdig uppgift till en kodare. Ändra gärna i rutan innan du skickar.</div>
+      <textarea id="pcPromptText" rows="10" style="width:100%;font-family:monospace"></textarea>
+      <div class="hint" id="pcPromptMission" style="white-space:pre-wrap"></div>
+      <div class="row">
+        <button type="button" id="pcPromptCopy">📋 Kopiera</button>
+        <select id="pcPromptTo" aria-label="Kodare som ska få uppgiften"></select>
+        <button type="button" class="primary" id="pcPromptSend">▶ Skicka till kodaren</button>
+        <button type="button" id="pcPromptSave" title="Skriver uppdraget under &quot;Aktuellt uppdrag&quot; i PROJEKT.md, som alla AI:er läser">💾 Spara uppdraget i PROJEKT.md</button>
+        <button type="button" id="pcPromptClose">Stäng</button>
+      </div>
+    </div>
     <div class="box" id="pcAutoBox" style="display:none">
       <h3 id="pcAutoTitle">Autopilot</h3>
       <details id="pcAutoPartsBox" open>
@@ -446,6 +459,7 @@ details.more[open] > summary { margin-bottom: 8px; }
       <input id="pcText" style="flex:1 1 260px" maxlength="4000" placeholder="Skriv vad du vill bygga, eller fråga AI:erna…">
       <button class="primary big" type="submit">Skicka</button>
       <button type="button" class="primary big" id="pcBuild" title="Startar bygget – eller lägger till det ni pratat om i bygget som pågår">🚀 Bygg</button>
+      <button type="button" class="big" id="pcCodePrompt" title="En AI sammanfattar vad ni bestämt till en färdig uppgift för en kodare (skriv gärna i rutan vad den ska gälla)">📝 Kod-prompt</button>
       <button type="button" class="big" id="pcImprove" title="AI:erna bollar idéer om hur det kan bli bättre, sen bygger autopiloten det (skriv gärna vad du vill förbättra i rutan)">✨ Förbättra</button>
       <button type="button" id="pcAuto" style="display:none">Chefen planerar &amp; bygger</button>
       <button type="button" id="pcIdea" style="display:none">💡 Lägg in i autopiloten</button>
@@ -795,6 +809,80 @@ details.more[open] > summary { margin-bottom: 8px; }
       if (ares.ok) { const a = await ares.json(); pcAgents = a.agents || []; pcAis = a.ais || []; }
     } catch {}
   }
+  // Roles a chat AI can play; whoever has Prompt-arkitekt writes the project's "📝 Kod-prompt".
+  const ROLE_PRESETS = [
+    ['Speldesigner', 'speldesigner: bryter ner idéer till små, byggbara spelmekaniker (MVP först), skriver ingen kod om ingen ber om det, och avslutar med vilket delmoment som ska byggas härnäst'],
+    ['Prompt-arkitekt', 'prompt-arkitekt: gör om teamets beslut till exakta, fristående uppgifter för kod-AI:er (filnamn, funktioner, acceptanskriterier) och håller sig kort'],
+    ['Kodgranskare', 'kodgranskare: granskar kodarnas arbete och fel mot PROJEKT.md, pekar ut buggar och saknade kopplingar och skriver en kort rättelse som kan skickas till kodaren'],
+    ['Projektledare', 'projektledare: håller ordning på vad som är klart och vad som är nästa steg, och ser till att teamet inte pratar förbi varandra'],
+  ];
+  function roleSelect(member) {
+    const preset = ROLE_PRESETS.find(([, text]) => text === member.role);
+    const sel = el('select', { 'aria-label': `Roll för ${member.name}`, title: member.role || 'Ingen roll' },
+      el('option', { value: '' }, member.role && !preset ? 'Roll: egen' : 'Roll: ingen'),
+      ...ROLE_PRESETS.map(([label]) => el('option', { value: label }, `Roll: ${label}`)),
+      el('option', { value: '__own' }, 'Skriv egen roll…'),
+      member.role ? el('option', { value: '__none' }, 'Ta bort rollen') : null);
+    sel.value = preset ? preset[0] : '';
+    sel.addEventListener('change', async () => {
+      let role;
+      if (sel.value === '__own') {
+        role = prompt(`Roll för ${member.name} (vad den ska göra i teamet):`, member.role || '');
+        if (role === null) { sel.value = preset ? preset[0] : ''; return; }
+      } else if (sel.value === '__none') role = '';
+      else if (sel.value) role = ROLE_PRESETS.find(([label]) => label === sel.value)[1];
+      else return;
+      try {
+        await call(`/api/aioffice/staff/${member.id}`, 'POST', { role: role.trim() });
+        toast(role.trim() ? `${member.name} har en ny roll` : `${member.name} har ingen roll`);
+        peopleKey = '';
+        await poll();
+      } catch (err) { toast(err.message, true); }
+    });
+    return sel;
+  }
+  let pcMission = '';
+  $('pcCodePrompt').addEventListener('click', async () => {
+    if (!currentProject) return;
+    const btn = $('pcCodePrompt');
+    btn.disabled = true;
+    toast('Kod-prompten skrivs… (kan ta en minut)');
+    try {
+      const r = await call('/api/aioffice/project/codeprompt', 'POST', { project: currentProject, text: $('pcText').value.trim() });
+      pcMission = r.mission || '';
+      $('pcPromptTitle').textContent = `📝 Kod-prompt från ${r.by}`;
+      $('pcPromptText').value = r.prompt;
+      $('pcPromptMission').textContent = pcMission ? `Aktuellt uppdrag:\n${pcMission}` : '';
+      $('pcPromptSave').style.display = pcMission ? '' : 'none';
+      const coders = pcCrew.filter((c) => c.kind === 'coder');
+      $('pcPromptTo').replaceChildren(...coders.map((c) => el('option', { value: c.name }, c.name)));
+      $('pcPromptBox').style.display = '';
+      $('pcPromptBox').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } catch (err) { toast(err.message, true); }
+    btn.disabled = false;
+  });
+  $('pcPromptCopy').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($('pcPromptText').value); toast('Kopierad'); }
+    catch { $('pcPromptText').select(); document.execCommand('copy'); toast('Kopierad'); }
+  });
+  $('pcPromptSend').addEventListener('click', async () => {
+    const to = $('pcPromptTo').value;
+    const text = $('pcPromptText').value.trim();
+    if (!to || !text) return;
+    try {
+      await call('/api/aioffice/project/chat', 'POST', { project: currentProject, text: `@${to} ${text}` });
+      toast(`Skickat till ${to}`);
+      $('pcPromptBox').style.display = 'none';
+    } catch (err) { toast(err.message, true); }
+    await loadProjectChat(); renderProjectChat();
+  });
+  $('pcPromptSave').addEventListener('click', async () => {
+    try {
+      await call('/api/aioffice/project/mission', 'POST', { project: currentProject, text: pcMission });
+      toast('Uppdraget står nu i PROJEKT.md');
+    } catch (err) { toast(err.message, true); }
+  });
+  $('pcPromptClose').addEventListener('click', () => { $('pcPromptBox').style.display = 'none'; });
   let pcAgents = [];
   let pcAis = [];
   const AI_ICONS = { claude: '🟠', copilot: '🔵', freebuff: '🟢', fcc: '🟩' };
@@ -1688,6 +1776,7 @@ details.more[open] > summary { margin-bottom: 8px; }
           },
         }, 'Spara namn'),
         el('span', { class: 'meta' }, member ? `Chatt-AI · ${member.service} · ${member.model}${member.role ? ' · ' + member.role : ''}` : a.name),
+        member ? roleSelect(member) : null,
         member && member.hasKey ? el('button', { type: 'button', class: 'primary', onclick: () => openDm(member.id) }, 'Chatta') : null,
         member ? el('button', { type: 'button', onclick: () => testStaff(member) }, 'Testa') : null,
         member ? el('button', {

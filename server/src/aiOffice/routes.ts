@@ -550,6 +550,62 @@ export function registerAiOfficeRoutes(
     reply.send({ ok: true });
   });
 
+  // ── "Skapa kod-prompt": the chat's decision as one prompt a coder can run ──
+  /** Who writes it: the chat AI whose role says Prompt-arkitekt, else the chef, else the first. */
+  const promptWriter = (): ApiStaffMember | undefined => {
+    const people = chat.participants();
+    return (
+      people.find((m) => /prompt-?arkitekt/i.test(m.role ?? '')) ??
+      people.find((m) => m.id === chef.chef()?.id) ??
+      people[0]
+    );
+  };
+  app.post('/api/aioffice/project/codeprompt', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const b = body(request);
+    const dir = knownProject(b.project);
+    if (!dir) return reply.code(400).send({ error: 'okänt projekt' });
+    const writer = promptWriter();
+    if (!writer) return reply.code(400).send({ error: 'ingen chatt-AI kan skriva prompten (saknar nyckel?)' });
+    const wish = typeof b.text === 'string' ? b.text.trim().slice(0, 2000) : '';
+    const history = chat
+      .projectLog(dir, 40)
+      .map((e) => `${e.from}: ${e.text.slice(0, 1500)}`)
+      .join('\n');
+    const system =
+      'Du är teknisk projektledare och prompt-arkitekt för AI-kodverktyg (Claude Code m.fl.). Ta projektchattens senaste beslut ' +
+      'och gör om det till EN exakt, fristående uppgift som en kod-AI kan utföra direkt. Hitta inte på beslut som inte tagits; ' +
+      'är inget beslutat, ta det nästa steget som PROJEKT.md pekar på. Följ projektets regler i PROJEKT.md. Svara EXAKT i detta format och inget annat:\n' +
+      '### AKTUELLT UPPDRAG\n<2–5 rader: mål och krav, som ska stå under "Aktuellt uppdrag" i PROJEKT.md>\n' +
+      '### KOD-PROMPT\n```text\nLäs PROJEKT.md i projektets rotmapp för full kontext och följ dess regler. Ditt uppdrag nu är att ' +
+      '<uppdraget: exakta filnamn, funktioner och acceptanskriterier>. När du är klar: uppdatera "## Status" och "## Nästa steg" i PROJEKT.md.\n```';
+    const user =
+      `PROJEKT.md:\n${readBrief(dir).slice(0, 6000) || '(finns inte än)'}\n\nProjektchatten (senaste):\n${history || '(tom)'}` +
+      (wish ? `\n\nVD vill att prompten gäller: ${wish}` : '');
+    const answer = await chat.ask(writer.id, system, user, { timeoutMs: 180_000 });
+    if (!answer.text) return reply.code(502).send({ error: answer.error ?? `${writer.name} svarade inte` });
+    const text = answer.text;
+    const block = /```(?:text)?\s*\n([\s\S]*?)```/.exec(text);
+    const prompt = (block ? block[1] : text.split(/###\s*KOD-PROMPT/i)[1] ?? text).trim();
+    const mission = (/###\s*AKTUELLT UPPDRAG\s*\n([\s\S]*?)(?=###|```|$)/i.exec(text)?.[1] ?? '').trim();
+    chat.projectNote(dir, writer.name, `📝 Kod-prompt:\n\n${prompt}`, writer.id);
+    reply.send({ ok: true, by: writer.name, prompt, mission });
+  });
+
+  /** Puts the code prompt's mission under "## Aktuellt uppdrag" in PROJEKT.md (replacing the old one). */
+  app.post('/api/aioffice/project/mission', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const b = body(request);
+    const dir = knownProject(b.project);
+    const mission = typeof b.text === 'string' ? b.text.trim().slice(0, 3000) : '';
+    if (!dir || !mission) return reply.code(400).send({ error: 'projekt och text behövs' });
+    const brief = readBrief(dir);
+    const section = `## Aktuellt uppdrag\n${mission}\n`;
+    const at = /^##\s*Aktuellt uppdrag[^\n]*\n[\s\S]*?(?=^##\s|(?![\s\S]))/m;
+    writeBrief(dir, at.test(brief) ? brief.replace(at, `${section}\n`) : `${brief.trimEnd()}\n\n${section}`);
+    reply.send({ ok: true });
+  });
+
   // ── The project's own terminals: list, add one, close one ──
   /** Every office terminal running in `dir`: remembered coders and agents started there with +. */
   const terminalsIn = (dir: string): number[] => {
