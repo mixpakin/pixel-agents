@@ -32,6 +32,7 @@ describe('AI Office API keys and errors', () => {
     const gemini = 'https://generativelanguage.googleapis.com/v1beta/openai';
     expect(apiKeyProblem(gemini, 'nvapi-x')).toMatch(/NVIDIA-nyckel/);
     expect(apiKeyProblem(gemini, 'AIzaX')).toBeUndefined();
+    expect(apiKeyProblem(gemini, 'AQ.other-format')).toBeUndefined();
   });
 
   it("reads Gemini's list-shaped error body", async () => {
