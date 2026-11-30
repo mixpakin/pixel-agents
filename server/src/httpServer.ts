@@ -34,7 +34,7 @@ import {
   recordUsageReport,
   usageLimitsMessage,
 } from './usageLimits.js';
-import { CLAUDE_PRO_MODEL, rememberCoder } from './aiOffice/coders.js';
+import { CLAUDE_PRO_MODEL, codersInFolder, forgetCoder, rememberCoder } from './aiOffice/coders.js';
 import { registerAiOfficeRoutes } from './aiOffice/routes.js';
 import { listDirectories, removeUserDirectory, saveUserDirectory } from './directories.js';
 import { isTerminalCli, launchCliAgent } from './terminal/cliAgentLauncher.js';
@@ -351,6 +351,12 @@ function registerWhiteboardRoutes(
       reply.send({ ok: false, reason: result.reason });
       return;
     }
+    // The project's own copies of the coders go with it (the folder stays).
+    for (const id of codersInFolder(raw)) {
+      options.ptyManager?.dispose(id);
+      options.runtime?.closeAgent(id);
+      forgetCoder(id);
+    }
     options.store.broadcast({ type: 'directoriesLoaded', directories: listDirectories([]) });
     reply.send({ ok: true });
   });
@@ -376,8 +382,20 @@ function registerWhiteboardRoutes(
       });
       return;
     }
+    // The coders working in the folder hold it open (Windows won't delete a
+    // process's working directory): close them first.
+    const inFolder = new Set(codersInFolder(dir));
+    for (const [id, agent] of options.store) {
+      if (agent.projectDir && path.resolve(agent.projectDir).toLowerCase().startsWith(dir.toLowerCase())) inFolder.add(id);
+    }
+    for (const id of inFolder) {
+      options.ptyManager?.dispose(id);
+      options.runtime?.closeAgent(id);
+      forgetCoder(id);
+    }
+    if (inFolder.size) await new Promise((r) => setTimeout(r, 1500));
     try {
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
     } catch (err) {
       reply.send({
         ok: false,

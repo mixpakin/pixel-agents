@@ -21,7 +21,10 @@ import type { Job } from './jobs.js';
 import { BRIEF_FILE, JobTracker, knownProject, readBrief, writeBrief } from './jobs.js';
 import { chatCompletion, cleanApiKey, LLM_SERVICES, serviceById } from './llm.js';
 import { loadOrg, parseLevels, saveOrgLevels, subordinatesOf } from './org.js';
-import { codersIn, coderOf, hireCoder } from './coders.js';
+import { codersIn, coderOf, forgetCoder, hireCoder } from './coders.js';
+
+/** A project copy of a coder (Freebuff-<projekt>) idle this long is closed. */
+const TEMP_CODER_IDLE_MS = 10 * 60_000;
 import type { HookProvider } from '../../../core/src/provider.js';
 import { cleanName, cleanRole, limitOf, loadStaff, StaffRoster, targetFor, usageOf } from './staff.js';
 import { usageLimitsMessage } from '../usageLimits.js';
@@ -87,6 +90,7 @@ export function registerAiOfficeRoutes(
       saved.ai,
       project,
       name,
+      true, // temporary: closed when idle, not brought back on restart
     );
     if (id === null) return coder;
     chat.projectNote(project, 'System', `${name} startar i projektmappen (${coder.name} jobbar i en annan mapp)…`);
@@ -139,7 +143,35 @@ export function registerAiOfficeRoutes(
       };
     },
   });
+  // The project copies the office started close again once idle, so the
+  // office doesn't fill up with "Freebuff-<projekt>" for every project.
+  const lastBusy = new Map<number, number>();
+  const reaper = setInterval(() => {
+    const now = Date.now();
+    const open = new Set(
+      Object.values(jobs.all())
+        .filter((j) => j.status === 'queued' || j.status === 'running')
+        .map((j) => j.agentId),
+    );
+    for (const [id, agent] of store) {
+      const saved = coderOf(id);
+      if (!saved?.temporary) continue;
+      if (open.has(id) || agent.turnActive || !lastBusy.has(id)) {
+        lastBusy.set(id, now);
+        continue;
+      }
+      if (now - (lastBusy.get(id) ?? now) < TEMP_CODER_IDLE_MS) continue;
+      lastBusy.delete(id);
+      const name = agent.agentName ?? `Kodare #${id}`;
+      ptyManager?.dispose(id);
+      runtime.closeAgent(id);
+      forgetCoder(id);
+      chat.projectNote(saved.directoryPath, 'System', `${name} var ledig i ${TEMP_CODER_IDLE_MS / 60000} minuter och stängdes. Den startar igen när projektet får nytt jobb.`);
+    }
+  }, 60_000);
+  reaper.unref?.();
   app.addHook('onClose', async () => {
+    clearInterval(reaper);
     jobs.dispose();
     discussions.dispose();
   });

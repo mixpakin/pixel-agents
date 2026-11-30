@@ -38,6 +38,8 @@ export interface SavedCoder {
   /** Claude: resume this session (and its transcript) on restart. */
   sessionId?: string;
   transcript?: string;
+  /** Started by the office for one project's work: closed when idle, never brought back. */
+  temporary?: boolean;
 }
 
 interface Deps {
@@ -83,12 +85,19 @@ function save(coders: SavedCoder[]): void {
 const keyByAgent = new Map<number, string>();
 
 /** Remember a coder just hired (agentId is its office agent). */
-export function rememberCoder(store: AgentStateStore, agentId: number, ai: CoderAi, directoryPath: string): void {
+export function rememberCoder(
+  store: AgentStateStore,
+  agentId: number,
+  ai: CoderAi,
+  directoryPath: string,
+  temporary = false,
+): void {
   const agent = store.get(agentId);
   const coder: SavedCoder = {
     key: crypto.randomUUID(),
     ai,
     directoryPath,
+    ...(temporary ? { temporary: true } : {}),
     ...(agent?.agentName ? { name: agent.agentName } : {}),
     ...(agent?.palette !== undefined ? { palette: agent.palette } : {}),
     ...(ai === 'claude' && agent ? { sessionId: agent.sessionId, transcript: agent.jsonlFile } : {}),
@@ -124,6 +133,8 @@ export function relaunchCoders(deps: Deps): number {
   let started = 0;
   const kept: SavedCoder[] = [];
   for (const coder of load()) {
+    // A project's temporary copy: started again when the project gets work.
+    if (coder.temporary) continue;
     if (!fs.existsSync(coder.directoryPath)) {
       console.warn(`[Pixel Agents] AI Office: ${coder.directoryPath} is gone; ${coder.name ?? coder.ai} not restarted.`);
       continue;
@@ -191,6 +202,7 @@ export function hireCoder(
   ai: CoderAi,
   directoryPath: string,
   name?: string,
+  temporary = false,
 ): number | null {
   const { store, runtime, ptyManager } = deps;
   const agentId =
@@ -206,6 +218,17 @@ export function hireCoder(
     agent.agentName = name;
     store.broadcast({ type: 'agentTeamInfo', id: agentId, agentName: name });
   }
-  rememberCoder(store, agentId, ai, directoryPath);
+  rememberCoder(store, agentId, ai, directoryPath, temporary);
   return agentId;
+}
+
+/** The office's coders whose folder is `directoryPath` (agent ids). */
+export function codersInFolder(directoryPath: string): number[] {
+  const want = path.resolve(directoryPath).toLowerCase();
+  const out: number[] = [];
+  for (const [agentId, key] of keyByAgent) {
+    const c = load().find((x) => x.key === key);
+    if (c && path.resolve(c.directoryPath).toLowerCase() === want) out.push(agentId);
+  }
+  return out;
 }

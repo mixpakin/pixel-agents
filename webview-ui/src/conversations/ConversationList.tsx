@@ -257,6 +257,18 @@ function DirectorySection({
   const running = runningIds.length > 0;
   const runningStatus = mostUrgent(runningIds.map(statusFor));
   const latest = empty ? undefined : Math.max(...conversations.map((c) => c.updatedAt));
+  // AI Office: deleting asks inline (no browser dialog) — type "delete".
+  const [deleting, setDeleting] = useState(false);
+  const [typed, setTyped] = useState('');
+  const [deleteError, setDeleteError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const confirmDelete = async () => {
+    setBusy(true);
+    const error = await deleteProject(directory.path);
+    setBusy(false);
+    if (error) setDeleteError(error);
+    else setDeleting(false);
+  };
   return (
     <section className="mx-6 mb-2">
       <div className="flex items-stretch gap-2">
@@ -293,7 +305,11 @@ function DirectorySection({
       {aiOffice && (
         <button
           type="button"
-          onClick={() => void deleteProject(directory.name, directory.path)}
+          onClick={() => {
+            setDeleting((d) => !d);
+            setTyped('');
+            setDeleteError('');
+          }}
           title={`Radera projektet ${directory.name} och mappen med alla filer`}
           aria-label={`Radera ${directory.name}`}
           className="shrink-0 px-6 flex items-center border-2 border-border bg-btn-bg rounded-none cursor-pointer text-text hover:border-danger hover:text-danger"
@@ -302,6 +318,43 @@ function DirectorySection({
         </button>
       )}
       </div>
+      {aiOffice && deleting && (
+        <div className="flex flex-col gap-4 px-8 py-6 border-2 border-t-0 border-danger text-xs text-text">
+          <span>
+            Radera <b>{directory.name}</b> och mappen med alla filer? Det går inte att ångra. Skriv <b>delete</b>:
+          </span>
+          <div className="flex gap-4">
+            <input
+              autoFocus
+              value={typed}
+              onChange={(e) => setTyped(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && typed.trim().toLowerCase() === 'delete' && !busy) void confirmDelete();
+                if (e.key === 'Escape') setDeleting(false);
+              }}
+              placeholder="delete"
+              aria-label={`Skriv delete för att radera ${directory.name}`}
+              className="flex-1 min-w-0 px-4 py-2 bg-bg-dark border-2 border-border text-text text-xs rounded-none"
+            />
+            <button
+              type="button"
+              disabled={typed.trim().toLowerCase() !== 'delete' || busy}
+              onClick={() => void confirmDelete()}
+              className="px-6 border-2 border-danger bg-btn-bg text-danger rounded-none cursor-pointer disabled:opacity-40 disabled:cursor-default"
+            >
+              {busy ? 'Raderar…' : 'Radera'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setDeleting(false)}
+              className="px-6 border-2 border-border bg-btn-bg text-text rounded-none cursor-pointer"
+            >
+              Avbryt
+            </button>
+          </div>
+          {deleteError && <span className="text-danger">{deleteError}</span>}
+        </div>
+      )}
       <Unfold open={expanded}>
         {/* A rule along the bottom: where its drawer ends. */}
         {directory.conversations.length === 0 ? (
@@ -492,22 +545,9 @@ function RowTrail({ running, status, at, now, push = false, testId }: RowTrailPr
 }
 
 /** AI Office: delete a project and its folder (the server only allows the
- *  office's own project folders). Asked twice: the files can't come back. */
-async function deleteProject(name: string, folder: string): Promise<void> {
-  if (serverToken === null) return;
-  if (
-    !window.confirm(
-      `Radera projektet "${name}"?\n\nMappen ${folder} och ALLA filer i den raderas från datorn. Det går inte att ångra.`,
-    )
-  ) {
-    return;
-  }
-  const typed = window.prompt(`Skriv projektets namn (${name}) för att radera det för gott:`);
-  if (typed === null) return;
-  if (typed.trim().toLowerCase() !== name.trim().toLowerCase()) {
-    window.alert('Namnet stämde inte – inget raderades.');
-    return;
-  }
+ *  office's own project folders). Returns an error to show, or '' when done. */
+async function deleteProject(folder: string): Promise<string> {
+  if (serverToken === null) return 'Ingen behörighet';
   try {
     const res = await fetch(`/api/office/project/delete?token=${encodeURIComponent(serverToken)}`, {
       method: 'POST',
@@ -515,9 +555,9 @@ async function deleteProject(name: string, folder: string): Promise<void> {
       body: JSON.stringify({ path: folder }),
     });
     const data = (await res.json()) as { ok?: boolean; reason?: string };
-    if (!data.ok) window.alert(data.reason ?? 'Kunde inte radera projektet.');
+    return data.ok ? '' : (data.reason ?? 'Kunde inte radera projektet.');
   } catch {
-    window.alert('Kunde inte radera projektet.');
+    return 'Kunde inte nå kontoret.';
   }
 }
 
