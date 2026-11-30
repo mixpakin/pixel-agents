@@ -1034,6 +1034,26 @@ body.embed .msg { max-width: 92%; }
             } catch (err) { toast(err.message, true); }
           },
         }, 'Byt nyckel') : null,
+        member && member.limitNow ? el('button', {
+          type: 'button',
+          title: member.usage ? member.usage.label : '',
+          onclick: async () => {
+            const cur = member.limitNow;
+            const calls = prompt(
+              `Hur många anrop får ${member.name} göra? (HP-baren över huvudet räknar ner mot det här)\n` +
+              `Nu: ${cur.calls} per ${cur.period === 'day' ? 'dag' : 'totalt'}. ${member.usage ? member.usage.label + '.' : ''}\n` +
+              'Gemini: se din dagsgräns på aistudio.google.com/rate-limit. NVIDIA: ungefär 1000 krediter totalt.',
+              String(cur.calls));
+            if (!calls || !Number(calls)) return;
+            const daily = confirm('Nollställs gränsen varje dag?\n\nOK = per dag (t.ex. Gemini)\nAvbryt = totalt (t.ex. NVIDIA-krediter)');
+            try {
+              await call(`/api/aioffice/staff/${member.id}`, 'POST', { limit: { calls: Number(calls), period: daily ? 'day' : 'total' } });
+              peopleKey = '';
+              await poll();
+              toast('Gränsen är sparad');
+            } catch (err) { toast(err.message, true); }
+          },
+        }, member.usage ? `Gräns (${Math.round(member.usage.left * 100)}% kvar)` : 'Gräns') : null,
         member ? el('button', {
           type: 'button',
           title: 'Ge den här AI:n en egen terminal där fcc-claude kodar med samma NVIDIA-modell',

@@ -4,6 +4,8 @@
  * and most others speak. Node's own fetch, no SDK.
  */
 
+import { recordCall, recordLimitHit } from './usage.js';
+
 export interface LlmService {
   id: string;
   label: string;
@@ -74,6 +76,8 @@ export interface LlmTarget {
   baseUrl: string;
   apiKey: string;
   model: string;
+  /** How the office counts this key's calls (usage.ts); omitted = not counted. */
+  usagePeriod?: 'day' | 'total';
 }
 
 /** Longest a single reply may take before it is abandoned. */
@@ -155,11 +159,18 @@ export async function chatCompletion(
 ): Promise<string> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await chatCompletionOnce(target, messages, options);
+      const reply = await chatCompletionOnce(target, messages, options);
+      if (target.usagePeriod) recordCall(target.baseUrl, cleanApiKey(target.apiKey), target.usagePeriod);
+      return reply;
     } catch (err) {
       const status = (err as { status?: number }).status;
       const delay = RETRY_DELAYS_MS[attempt];
-      if (status === undefined || !RETRY_STATUSES.has(status) || delay === undefined) throw err;
+      if (status === undefined || !RETRY_STATUSES.has(status) || delay === undefined) {
+        if (status === 429 && target.usagePeriod) {
+          recordLimitHit(target.baseUrl, cleanApiKey(target.apiKey), target.usagePeriod, String(err));
+        }
+        throw err;
+      }
       await wait(delay, options.signal ?? AbortSignal.timeout(delay + 1000));
     }
   }

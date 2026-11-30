@@ -3,6 +3,8 @@ import { Fragment, useEffect, useRef, useState } from 'react';
 import { Button } from '../../components/ui/Button.js';
 import { PixelIcon } from '../../components/ui/PixelIcon.js';
 import {
+  AI_OFFICE_HP_HEIGHT_PX,
+  AI_OFFICE_HP_WIDTH_PX,
   BUBBLE_FADE_DURATION_SEC,
   BUBBLE_SITTING_OFFSET_PX,
   BUBBLE_VERTICAL_OFFSET_PX,
@@ -27,6 +29,7 @@ import { getCachedSprite } from '../sprites/spriteCache.js';
 import { BUBBLE_PERMISSION_SPRITE, BUBBLE_WAITING_SPRITE } from '../sprites/spriteData.js';
 import type { ToolActivity } from '../types.js';
 import { CharacterState } from '../types.js';
+import { aiOfficeLabels, useOfficeUsage } from '../useOfficeUsage.js';
 
 // Both turn-end states show the green checkmark bubble. A finished turn (Stop)
 // shows ONLY the checkmark (the label falls through to its normal idle text);
@@ -113,6 +116,7 @@ export function ToolOverlay({
   alwaysShowOverlay,
 }: ToolOverlayProps) {
   const [, setTick] = useState(0);
+  const usage = useOfficeUsage();
   useEffect(() => {
     let rafId = 0;
     const tick = () => {
@@ -218,6 +222,51 @@ export function ToolOverlay({
         // hovered or selected, even with always-show on (the lead's label
         // already names the subtask), and a hovered sub-agent's lead hides
         // its own so the sub's isn't covered.
+        // AI Office: over every head only its name and an HP bar of the usage
+        // it has left (grey when the office doesn't know its limit).
+        if (aiOfficeLabels && !isSub) {
+          const u = usage[id];
+          return (
+            <Fragment key={id}>
+              {bubbleNode}
+              <div
+                className="absolute flex flex-col items-center -translate-x-1/2 -translate-y-full pixel-panel px-6 pt-2 pb-4 gap-3"
+                style={{
+                  left: screenX,
+                  top: labelBottom,
+                  pointerEvents: 'auto',
+                  zIndex: isSelected ? OVERLAY_LABEL_SELECTED_Z_INDEX : OVERLAY_LABEL_Z_INDEX,
+                }}
+                title={u ? u.label : 'Ingen användningsdata för den här AI:n'}
+                data-testid="agent-overlay"
+                data-agent-id={id}
+              >
+                <span className="whitespace-nowrap leading-none" style={{ fontSize: '20px' }}>
+                  {ch.agentName || `#${id}`}
+                </span>
+                {u ? (
+                  <ContextBar
+                    used={1 - u.left}
+                    width={AI_OFFICE_HP_WIDTH_PX}
+                    height={AI_OFFICE_HP_HEIGHT_PX}
+                    title={u.label}
+                    testId="usage-hp"
+                    pct={Math.round((1 - u.left) * 100)}
+                  />
+                ) : (
+                  <ContextBar
+                    used={0}
+                    width={AI_OFFICE_HP_WIDTH_PX}
+                    height={AI_OFFICE_HP_HEIGHT_PX}
+                    title="Ingen användningsdata för den här AI:n"
+                    style={{ opacity: 0.25, filter: 'grayscale(1)' }}
+                  />
+                )}
+              </div>
+            </Fragment>
+          );
+        }
+
         const isDone = ch.bubbleType === 'waiting' && !ch.waitingAwaitingInput;
         const givesWay = (isSub && !isSelected && !isHovered) || id === hoveredSubParentId;
         if ((isDone && !isSelected && !isHovered) || givesWay) {

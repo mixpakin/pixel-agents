@@ -310,6 +310,9 @@ export const CONTEXT_YELLOW_THRESHOLD = 0.33;
 export const CONTEXT_RED_THRESHOLD = 0.66;
 export const CONTEXT_GAUGE_WIDTH_PX = 40;
 export const CONTEXT_GAUGE_HEIGHT_PX = 4;
+/** AI Office: the usage HP bar under each name over the heads. */
+export const AI_OFFICE_HP_WIDTH_PX = 60;
+export const AI_OFFICE_HP_HEIGHT_PX = 6;
 /** Space between an agent's label and its context gauge. */
 export const CONTEXT_GAUGE_GAP_PX = 4;
 /** The context bar along the foot of each agent card. */

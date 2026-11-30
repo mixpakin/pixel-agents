@@ -29,7 +29,9 @@ import { windowsShellWrap } from '../terminal/standaloneAgentLauncher.js';
 import { inheritedEnv, terminalEnv } from '../terminal/terminalEnv.js';
 import type { TerminalSessions } from '../terminal/terminalSessions.js';
 import { renameCoder } from './coders.js';
-import { serviceById } from './llm.js';
+import { cleanApiKey, serviceById } from './llm.js';
+import type { UsageLimit, UsageView } from './usage.js';
+import { defaultLimit, usageView } from './usage.js';
 
 export interface ApiStaffMember {
   id: string;
@@ -42,6 +44,8 @@ export interface ApiStaffMember {
   /** Its own office terminal, running a coder CLI (fcc-claude) in a project,
    *  so the same employee both chats and codes. */
   terminal?: { cli: 'fcc'; directoryPath: string };
+  /** The VD's limit for the HP bar; absent = the service's default. */
+  limit?: UsageLimit;
 }
 
 const STAFF_FILE = 'ai-office-staff.json';
@@ -115,13 +119,28 @@ function saveKeys(keys: Record<string, string>): void {
   }
 }
 
+/** The limit the employee's HP bar counts against. */
+export function limitOf(member: ApiStaffMember, baseUrl: string): UsageLimit {
+  const l = member.limit;
+  return l && Number.isFinite(l.calls) && l.calls > 0 && (l.period === 'day' || l.period === 'total')
+    ? l
+    : defaultLimit(baseUrl);
+}
+
+/** What is left of the employee's limit (null without a key). */
+export function usageOf(member: ApiStaffMember): UsageView | null {
+  const target = targetFor(member);
+  if (!target) return null;
+  return usageView(target.baseUrl, cleanApiKey(target.apiKey), limitOf(member, target.baseUrl));
+}
+
 /** Where and how to call this employee's model. Null without a key. */
 export function targetFor(member: ApiStaffMember): LlmTarget | null {
   const apiKey = loadKeys()[member.id];
   if (!apiKey) return null;
   const baseUrl = member.service === 'custom' ? member.baseUrl : serviceById(member.service)?.baseUrl;
   if (!baseUrl) return null;
-  return { baseUrl, apiKey, model: member.model };
+  return { baseUrl, apiKey, model: member.model, usagePeriod: limitOf(member, baseUrl).period };
 }
 
 /** The office's link between API staff and their characters (staff id → agent id). */
@@ -253,13 +272,17 @@ export class StaffRoster {
     return member;
   }
 
-  update(staffId: string, patch: { name?: string; role?: string; model?: string; apiKey?: string }): boolean {
+  update(
+    staffId: string,
+    patch: { name?: string; role?: string; model?: string; apiKey?: string; limit?: UsageLimit },
+  ): boolean {
     const staff = loadStaff();
     const member = staff.find((m) => m.id === staffId);
     if (!member) return false;
     if (patch.name) member.name = patch.name;
     if (patch.role !== undefined) member.role = patch.role;
     if (patch.model) member.model = patch.model;
+    if (patch.limit) member.limit = patch.limit;
     saveStaff(staff);
     if (patch.apiKey) saveKeys({ ...loadKeys(), [staffId]: patch.apiKey });
     const agentId = this.agentIdOf(staffId);

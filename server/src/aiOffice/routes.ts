@@ -17,7 +17,8 @@ import { AiOfficeChat } from './chat.js';
 import { BRIEF_FILE, JobTracker, knownProject, readBrief, writeBrief } from './jobs.js';
 import { chatCompletion, cleanApiKey, LLM_SERVICES, serviceById } from './llm.js';
 import { loadOrg, parseLevels, saveOrgLevels, subordinatesOf } from './org.js';
-import { cleanName, cleanRole, loadStaff, StaffRoster, targetFor } from './staff.js';
+import { cleanName, cleanRole, limitOf, loadStaff, StaffRoster, targetFor, usageOf } from './staff.js';
+import { usageLimitsMessage } from '../usageLimits.js';
 
 type Guard = (request: FastifyRequest, reply: FastifyReply) => boolean;
 
@@ -56,6 +57,11 @@ export function registerAiOfficeRoutes(
         return {
           ...m,
           hasKey: targetFor(m) !== null,
+          usage: usageOf(m),
+          limitNow: (() => {
+            const t = targetFor(m);
+            return t ? limitOf(m, t.baseUrl) : null;
+          })(),
           dmBusy: chat.dmBusy(m.id),
           agentId: agentId ?? null,
           status: agents.find((a) => a.id === agentId)?.status ?? 'away',
@@ -75,6 +81,30 @@ export function registerAiOfficeRoutes(
         listDirectories([]).map((d) => [d.path, fs.existsSync(path.join(d.path, BRIEF_FILE))]),
       ),
     });
+  });
+
+  // ── HP bars: what each agent has left, for the labels over the heads ──
+  app.get('/api/aioffice/usage', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const out: Record<number, { left: number; label: string }> = {};
+    for (const m of loadStaff()) {
+      const agentId = roster.agentIdOf(m.id);
+      const u = agentId !== undefined ? usageOf(m) : null;
+      if (agentId !== undefined && u) out[agentId] = u;
+    }
+    // Claude Code: the plan's 5-hour window from the usage bars (status line).
+    const claude = usageLimitsMessage('claude');
+    const win = claude.fiveHour;
+    if (win) {
+      const reset = win.resetsAt * 1000;
+      const left = reset <= Date.now() ? 1 : Math.max(0, Math.min(1, (100 - win.usedPercentage) / 100));
+      const mins = Math.max(0, Math.round((reset - Date.now()) / 60000));
+      const label = `${Math.round(left * 100)}% kvar av 5-timmarsgränsen${reset > Date.now() ? ` (nollställs om ${mins >= 60 ? `${Math.floor(mins / 60)} h ${mins % 60} min` : `${mins} min`})` : ''}`;
+      for (const [id, agent] of store) {
+        if ((agent.providerId ?? 'claude') === 'claude' && agent.leadAgentId === undefined) out[id] = { left, label };
+      }
+    }
+    reply.send(out);
   });
 
   // ── Jobs: a board task sent to a coder, with undo and a report ──
@@ -302,6 +332,13 @@ export function registerAiOfficeRoutes(
       role: b.role !== undefined ? cleanRole(b.role) : undefined,
       model: typeof b.model === 'string' && b.model.trim() ? b.model.trim() : undefined,
       apiKey: typeof b.apiKey === 'string' && cleanApiKey(b.apiKey) ? cleanApiKey(b.apiKey) : undefined,
+      limit: (() => {
+        const l = b.limit as { calls?: unknown; period?: unknown } | undefined;
+        const calls = Number(l?.calls);
+        return l && Number.isFinite(calls) && calls >= 1 && (l.period === 'day' || l.period === 'total')
+          ? { calls: Math.round(Math.min(calls, 10_000_000)), period: l.period }
+          : undefined;
+      })(),
     });
     reply.code(ok ? 200 : 404).send({ ok });
   });
