@@ -374,6 +374,16 @@ function App() {
   );
 
   const handleCloseAgent = useCallback((id: number) => {
+    // AI Office: closing an agent ends its terminal and its work, so a stray
+    // click on the card's x must not do it. Ask first in a browser (VS Code
+    // webviews have no confirm(), and the e2e suite closes on purpose).
+    if (
+      isBrowserRuntime &&
+      !isE2E &&
+      !window.confirm('Säga upp den här AI:n? Dess terminal stängs och pågående arbete avbryts.')
+    ) {
+      return;
+    }
     transport.send({ type: 'closeAgent', id });
   }, []);
 
