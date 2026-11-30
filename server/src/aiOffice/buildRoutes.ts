@@ -122,10 +122,14 @@ export function parseBuildText(text: string, catalog: Catalog, roomNames: string
     if (removing || adding) {
       const words = c.split(/\s+/).map((w) => w.replace(/[^\p{L}\d_]/gu, ''));
       const item = words.find((w) => w.length >= 2 && !STOP.has(w) && catalog.find(w));
-      if (item) {
+      if (item && !(removing && /vägg|tavl/.test(c))) {
         const numWord = words.find((w) => NUMBERS[w] !== undefined || /^\d{1,2}$/.test(w));
         const count = numWord ? (NUMBERS[numWord] ?? Number(numWord)) : 1;
         out.push(removing ? { do: 'remove', item } : { do: 'add', item, count, color: colorWord });
+      } else if (removing) {
+        // "ta bort väggmöblerna", "ta bort allt": the builder knows these groups.
+        const rest = words.filter((w) => w && !STOP.has(w) && !/^(ta|bort|släng|riv|bär|ut)$/.test(w)).join(' ');
+        out.push({ do: 'remove', item: /vägg|tavl/.test(c) ? 'vägg' : rest || 'allt' });
       }
     }
   }
@@ -430,6 +434,8 @@ export function registerBuildRoutes(
           ? `VD:n tittar på ${room.name}, ${inner.w}×${inner.h} rutor, med: ${builder.contents(room.id).join(', ') || 'inget'}.`
           : '',
       'Är det bara prat eller en fråga: tom actions-lista och ett kort svar. Gör inte mer än VD:n bad om.',
+      'Är du OSÄKER på vad VD:n menar (vilket rum, vilken sak, vilken färg, hur många): gissa inte – ställ EN kort fråga i "svar" (gärna med 2-3 alternativ) och lämna actions tom.',
+      'Ta bort: item "vägg" = allt på väggarna (tavlor, klockor), "allt" = allt i området.',
     ].join('\n');
     const res = await deps.ask(system, text);
     if (!res.text) return { error: res.error ?? 'ingen chatt-AI svarade' };

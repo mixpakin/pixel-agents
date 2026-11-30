@@ -581,8 +581,11 @@ export class OfficeBuilder {
     const l = readLayout();
     const room = l && this.room(roomId, l);
     if (!l || !room) return { error: 'det rummet finns inte' };
-    const cells = this.tilesOf(l, room.rect).filter((t) => t.t === WALL);
-    if (!cells.length) return { error: `${room.name} har inga väggar` };
+    // A wall is drawn a tile taller than the tile it stands on: marking the wall you see
+    // takes in the row above it, so a marked area looks one row further down too.
+    const rect = room.marked ? { ...room.rect, h: room.rect.h + 1 } : room.rect;
+    const cells = this.tilesOf(l, rect).filter((t) => t.t === WALL);
+    if (!cells.length) return { error: room.marked ? 'det finns ingen vägg i det du markerat – dra över själva väggen' : `${room.name} har inga väggar` };
     return {
       title: `Tapet i ${room.name}: ${colorName}`,
       reply: `Snyggt val! Jag tapetserar ${room.name} i ${colorName.toLowerCase()} – ${cells.length} väggbitar.`,
@@ -642,12 +645,31 @@ export class OfficeBuilder {
     const l = readLayout();
     const room = l && this.room(roomId, l);
     if (!l || !room) return { error: 'det rummet finns inte' };
-    const offer = this.catalog().find(word);
-    const want = (offer?.id ?? word).toUpperCase().split('_')[0];
-    const hits = l.furniture.filter(
-      (f) => inRect(room.rect, f.col, f.row) && (baseType(f.type).startsWith(want) || this.catalog().label(f.type).toLowerCase().includes(word.toLowerCase())),
-    );
-    if (!hits.length) return { error: `jag hittar ingen ${word} i ${room.name}` };
+    const w = word.trim().toLowerCase();
+    // Anything that reaches into the room or area (a picture's anchor sits above its wall).
+    const inside = (f: { type: string; col: number; row: number }) => {
+      const d = this.catalog().def(f.type);
+      return overlaps(grow(room.rect, 0), { col: f.col, row: f.row, w: d?.w ?? 1, h: d?.h ?? 1 });
+    };
+    const here = l.furniture.filter(inside);
+    let hits: typeof here;
+    if (/^(allt|alla|alltihop|allting|möbler|möblerna|saker|sakerna|grejer|grejerna|det här|det)$/.test(w) || !w) {
+      hits = here;
+    } else if (/vägg|tavl|på väggen|målning/.test(w)) {
+      hits = here.filter((f) => this.catalog().def(f.type)?.wall);
+    } else {
+      const offer = this.catalog().find(w);
+      const want = (offer?.id ?? w).toUpperCase().split('_')[0];
+      hits = here.filter((f) => baseType(f.type).startsWith(want) || this.catalog().label(f.type).toLowerCase().includes(w));
+    }
+    if (!hits.length) {
+      const names = [...new Set(here.map((f) => this.catalog().label(f.type).toLowerCase()))];
+      return {
+        error: names.length
+          ? `jag hittar ingen "${word}" i ${room.name}. Där finns: ${names.slice(0, 12).join(', ')}. Vilken menar du?`
+          : `det står inget i ${room.name} att ta bort`,
+      };
+    }
     return {
       title: `${room.name}: ta bort ${this.catalog().label(hits[0].type).toLowerCase()}`,
       reply: `Okej, jag bär ut ${hits.length > 1 ? `${hits.length} st ` : ''}${this.catalog().label(hits[0].type).toLowerCase()} från ${room.name}.`,
@@ -1107,7 +1129,7 @@ export class BuildRunner {
     while (this.queue.length) {
       const made = this.queue.shift()!();
       if ('error' in made) {
-        this.say('Freebuff', `Det går inte: ${made.error}.`);
+        this.say('Freebuff', made.error.endsWith('?') ? made.error.charAt(0).toUpperCase() + made.error.slice(1) : `Det går inte: ${made.error}.`);
         continue;
       }
       this.say('Freebuff', made.reply);
