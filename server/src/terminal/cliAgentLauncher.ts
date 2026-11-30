@@ -23,7 +23,7 @@ import {
 } from '../providers/terminal/freebuff.js';
 import { inheritedEnv, terminalEnv } from './terminalEnv.js';
 import { windowsShellWrap } from './standaloneAgentLauncher.js';
-import type { TerminalSessions } from './terminalSessions.js';
+import type { TerminalSession, TerminalSessions } from './terminalSessions.js';
 
 /** CLIs this launcher knows: the command a user would type. */
 export const TERMINAL_CLIS = {
@@ -101,12 +101,58 @@ export function launchCliAgent(
   runtime.registerAgent(sessionId, id);
   store.broadcast({ type: 'terminalSessionOpened', agentId: id });
 
+  watchTerminalActivity(deps, session, {
+    agentId: id,
+    sessionId,
+    providerId: provider.id,
+    cwd,
+    label: command,
+    onExit: () => {
+      if (store.has(id)) {
+        runtime.unregisterAgent(sessionId);
+        runtime.closeAgent(id);
+      }
+    },
+  });
+
+  runtime.activeAgentId.current = id;
+  store.persist();
+  console.log(`[Pixel Agents] Terminal: Agent ${id} - spawned ${command} in ${cwd}`);
+  return id;
+}
+
+/**
+ * Read an office terminal's output as the agent's activity: output flowing =
+ * working (a synthetic PreToolUse), quiet for a while = done (PostToolUse +
+ * Stop), fed to the runtime as `providerId`'s hook events for `sessionId`.
+ * `onExit` runs after the terminal closes (the panel is told either way).
+ */
+export function watchTerminalActivity(
+  deps: Pick<CliLaunchDeps, 'store' | 'runtime'>,
+  session: TerminalSession,
+  options: {
+    agentId: number;
+    sessionId: string;
+    providerId: string;
+    cwd: string;
+    label: string;
+    /** Status shown while working (providers that print tool_input.text). */
+    workingText?: string;
+    onExit: () => void;
+  },
+): void {
+  const { store, runtime } = deps;
   const fire = (hookEventName: string): void => {
-    runtime.handleHookEvent(provider.id, {
-      session_id: sessionId,
+    runtime.handleHookEvent(options.providerId, {
+      session_id: options.sessionId,
       hook_event_name: hookEventName,
-      cwd,
-      ...(hookEventName === 'PreToolUse' ? { tool_name: FREEBUFF_WORKING_TOOL } : {}),
+      cwd: options.cwd,
+      ...(hookEventName === 'PreToolUse'
+        ? {
+            tool_name: FREEBUFF_WORKING_TOOL,
+            ...(options.workingText ? { tool_input: { text: options.workingText } } : {}),
+          }
+        : {}),
     });
   };
 
@@ -136,16 +182,10 @@ export function launchCliAgent(
   session.onExit((exit) => {
     clearInterval(timer);
     stopData();
-    console.log(`[Pixel Agents] Terminal: Agent ${id} (${command}) - exited (code ${exit.exitCode})`);
-    store.broadcast({ type: 'terminalSessionClosed', agentId: id, exitCode: exit.exitCode });
-    if (store.has(id)) {
-      runtime.unregisterAgent(sessionId);
-      runtime.closeAgent(id);
-    }
+    console.log(
+      `[Pixel Agents] Terminal: Agent ${options.agentId} (${options.label}) - exited (code ${exit.exitCode})`,
+    );
+    store.broadcast({ type: 'terminalSessionClosed', agentId: options.agentId, exitCode: exit.exitCode });
+    options.onExit();
   });
-
-  runtime.activeAgentId.current = id;
-  store.persist();
-  console.log(`[Pixel Agents] Terminal: Agent ${id} - spawned ${command} in ${cwd}`);
-  return id;
 }

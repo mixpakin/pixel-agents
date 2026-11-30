@@ -24,6 +24,10 @@ import { writeJsonAtomic } from '../jsonFileWatcher.js';
 import { assignPaletteIfNeeded } from '../paletteAssigner.js';
 import { API_STAFF_PROVIDER_ID } from '../providers/terminal/apiStaff.js';
 import type { LlmTarget } from './llm.js';
+import { TERMINAL_CLIS, watchTerminalActivity } from '../terminal/cliAgentLauncher.js';
+import { windowsShellWrap } from '../terminal/standaloneAgentLauncher.js';
+import { inheritedEnv, terminalEnv } from '../terminal/terminalEnv.js';
+import type { TerminalSessions } from '../terminal/terminalSessions.js';
 import { renameCoder } from './coders.js';
 import { serviceById } from './llm.js';
 
@@ -35,6 +39,9 @@ export interface ApiStaffMember {
   model: string;
   /** Only for service "custom". */
   baseUrl?: string;
+  /** Its own office terminal, running a coder CLI (fcc-claude) in a project,
+   *  so the same employee both chats and codes. */
+  terminal?: { cli: 'fcc'; directoryPath: string };
 }
 
 const STAFF_FILE = 'ai-office-staff.json';
@@ -124,6 +131,7 @@ export class StaffRoster {
   constructor(
     private readonly store: AgentStateStore,
     private readonly runtime: AgentRuntime,
+    private readonly ptyManager?: TerminalSessions,
   ) {}
 
   /** Put every saved API employee in the office (server start). */
@@ -163,7 +171,64 @@ export class StaffRoster {
     this.runtime.registerAgent(agent.sessionId, id);
     this.agentByStaff.set(member.id, id);
     this.broadcastName(id, member.name);
+    if (member.terminal) this.startTerminal(member, id);
     return id;
+  }
+
+  /** Open the employee's own terminal (its coder CLI) on its character. */
+  private startTerminal(member: ApiStaffMember, agentId: number): boolean {
+    const pty = this.ptyManager;
+    const spec = member.terminal;
+    if (!pty || !spec || !pty.isAvailable() || pty.has(agentId)) return false;
+    if (!fs.existsSync(spec.directoryPath)) {
+      console.warn(`[Pixel Agents] AI Office: ${spec.directoryPath} is gone; ${member.name} gets no terminal.`);
+      return false;
+    }
+    const { command, provider } = TERMINAL_CLIS[spec.cli];
+    const shell = windowsShellWrap(command, []);
+    let session;
+    try {
+      session = pty.create({
+        agentId,
+        command: shell.command,
+        args: shell.args,
+        cwd: spec.directoryPath,
+        env: terminalEnv(inheritedEnv(provider)),
+      });
+    } catch (err) {
+      console.error(`[Pixel Agents] AI Office: ${member.name}'s terminal failed: ${String(err)}`);
+      return false;
+    }
+    this.store.broadcast({ type: 'terminalSessionOpened', agentId });
+    watchTerminalActivity({ store: this.store, runtime: this.runtime }, session, {
+      agentId,
+      sessionId: `api-${member.id}`,
+      providerId: API_STAFF_PROVIDER_ID,
+      cwd: spec.directoryPath,
+      label: `${member.name}: ${command}`,
+      workingText: 'Kodar…',
+      // The employee stays in the office (it still chats); only the terminal ends.
+      onExit: () => {},
+    });
+    console.log(`[Pixel Agents] AI Office: ${member.name} got a terminal (${command}) in ${spec.directoryPath}`);
+    return true;
+  }
+
+  /** Give an employee its own coder terminal in a project (null = take it away). */
+  setTerminal(staffId: string, directoryPath: string | null): boolean {
+    const staff = loadStaff();
+    const member = staff.find((m) => m.id === staffId);
+    if (!member) return false;
+    const agentId = this.agentIdOf(staffId);
+    if (agentId !== undefined) this.ptyManager?.dispose(agentId);
+    if (directoryPath) member.terminal = { cli: 'fcc', directoryPath };
+    else delete member.terminal;
+    saveStaff(staff);
+    if (directoryPath && agentId !== undefined) {
+      // dispose() ends the old one asynchronously: start the new one after it.
+      setTimeout(() => this.startTerminal(member, agentId), 500);
+    }
+    return true;
   }
 
   hire(input: {
@@ -210,7 +275,10 @@ export class StaffRoster {
     saveKeys(keys);
     const agentId = this.agentIdOf(staffId);
     this.agentByStaff.delete(staffId);
-    if (agentId !== undefined) this.runtime.closeAgent(agentId);
+    if (agentId !== undefined) {
+      this.ptyManager?.dispose(agentId);
+      this.runtime.closeAgent(agentId);
+    }
   }
 
   /** Name ANY office agent (terminal or API); drawn above its head. */

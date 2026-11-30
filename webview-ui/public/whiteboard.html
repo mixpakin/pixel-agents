@@ -801,6 +801,11 @@ body.embed .msg { max-width: 92%; }
             } catch (err) { toast(err.message, true); }
           },
         }, 'Byt modell') : null,
+        member ? el('button', {
+          type: 'button',
+          title: 'Ge den här AI:n en egen terminal där fcc-claude kodar med samma NVIDIA-modell',
+          onclick: () => terminalFor(member),
+        }, member.terminal ? 'Ta bort terminal' : 'Ge terminal (fcc-Claude)') : null,
         member ? el('button', { type: 'button', class: 'danger', onclick: () => fireStaff(member) }, 'Säg upp') : null,
       );
     });
@@ -815,6 +820,30 @@ body.embed .msg { max-width: 92%; }
     }
     $people.replaceChildren(...(rows.length ? rows : [el('div', { class: 'hint' }, 'Ingen anställd ännu.')]));
   }
+  async function terminalFor(m) {
+    let directoryPath = null;
+    if (!m.terminal) {
+      const projects = hq.projects || [];
+      if (!projects.length) { toast('Skapa ett projekt först (Tavla → + Nytt projekt)', true); return; }
+      let pick = projects[0];
+      if (projects.length > 1) {
+        const answer = prompt(`I vilket projekt ska ${m.name} koda?\n` + projects.map((p, i) => `${i + 1}. ${p.name}`).join('\n'), '1');
+        if (answer === null) return;
+        pick = projects[Number(answer) - 1];
+        if (!pick) { toast('Okänt nummer', true); return; }
+      }
+      directoryPath = pick.path;
+    } else if (!confirm(`Ta bort ${m.name}s terminal? Det den håller på med avbryts.`)) {
+      return;
+    }
+    try {
+      await call(`/api/aioffice/staff/${m.id}/terminal`, 'POST', { directoryPath });
+      toast(directoryPath ? `${m.name} har fått en egen terminal – klicka på dess kort i kontoret` : `${m.name}s terminal är borttagen`);
+      peopleKey = '';
+      poll();
+    } catch (err) { toast(err.message, true); }
+  }
+
   async function testStaff(m) {
     toast(`Testar ${m.name}…`);
     try {

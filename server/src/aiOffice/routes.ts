@@ -36,7 +36,7 @@ export function registerAiOfficeRoutes(
   },
 ): void {
   const { store, runtime, ptyManager, privileged } = deps;
-  const roster = new StaffRoster(store, runtime);
+  const roster = new StaffRoster(store, runtime, ptyManager);
   roster.seatAll();
   const chat = new AiOfficeChat(roster, runtime, store, ptyManager);
 
@@ -141,6 +141,18 @@ export function registerAiOfficeRoutes(
       return;
     }
     reply.send({ agentId: roster.seat(member) });
+  });
+
+  // Its own terminal (fcc-claude) in a project folder; null takes it away.
+  app.post<{ Params: { id: string } }>('/api/aioffice/staff/:id/terminal', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const raw = body(request).directoryPath;
+    const known = typeof raw === 'string' ? listDirectories([]).find((d) => d.path === raw) : undefined;
+    if (raw !== null && !known) {
+      reply.code(400).send({ ok: false, error: 'okänt projekt' });
+      return;
+    }
+    reply.send({ ok: roster.setTerminal(request.params.id, known ? known.path : null) });
   });
 
   app.delete<{ Params: { id: string } }>('/api/aioffice/staff/:id', async (request, reply) => {
