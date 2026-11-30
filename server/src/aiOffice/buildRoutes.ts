@@ -26,7 +26,16 @@ import {
   WALL_PRESETS,
   type Where,
 } from './builder.js';
-import { customImage, deleteCustom, DRAW_PROMPT, saveDrawing } from './creator.js';
+import {
+  type Base,
+  customImage,
+  deleteCustom,
+  DRAW_PROMPT,
+  saveDrawing,
+  saveVariant,
+  variantPixels,
+  variantPrompt,
+} from './creator.js';
 import { writeLayoutToFile } from '../layoutPersistence.js';
 import { coderOf } from './coders.js';
 import { readLayout } from './projectRooms.js';
@@ -41,7 +50,12 @@ export type BuildAction =
   | { do: 'remove'; item: string }
   | { do: 'room'; name: string }
   | { do: 'search'; q: string }
-  | { do: 'create'; desc: string; count?: number }
+  | { do: 'create'; desc: string; count?: number; base?: string; replace?: string }
+  | { do: 'recolor'; uid: string; color?: string }
+  | { do: 'move'; uid: string; col: number; row: number }
+  | { do: 'rotate'; uid: string }
+  | { do: 'delete'; uid: string }
+  | { do: 'replace'; uid: string; item: string }
   | { do: 'buildroom'; wall?: string; floor?: string }
   | { do: 'clear' };
 
@@ -128,6 +142,8 @@ export function registerBuildRoutes(
     ask: (system: string, user: string) => Promise<{ text?: string; error?: string; who?: string }>;
     /** Reload the furniture (after Freebuff made something) and send it to every office. */
     reloadFurniture?: () => Promise<void>;
+    /** The furniture's pixels (hex per pixel), for variants of the office's own art. */
+    sprites?: () => Map<string, string[][]> | undefined;
   },
 ): void {
   const { store, privileged } = deps;
@@ -220,6 +236,24 @@ export function registerBuildRoutes(
           break;
         case 'create':
           break;
+        case 'recolor': {
+          const c = a.color ? colorFrom(a.color) : null;
+          const tint: Color | null = c ? { ...c, b: Math.round(c.b / 2), colorize: true } : null;
+          list.push(() => builder.recolor(a.uid, tint, a.color ?? 'original'));
+          break;
+        }
+        case 'move':
+          list.push(() => builder.moveItem(a.uid, a.col, a.row));
+          break;
+        case 'rotate':
+          list.push(() => builder.rotateItem(a.uid));
+          break;
+        case 'delete':
+          list.push(() => builder.deleteItem(a.uid));
+          break;
+        case 'replace':
+          list.push(() => builder.replaceItem(a.uid, a.item));
+          break;
         case 'remove':
           list.push(() => builder.remove(r, a.item));
           break;
@@ -260,30 +294,83 @@ export function registerBuildRoutes(
     return endRoom;
   };
 
-  /** Have the chat AI draw what the catalog lacks, then build it (several designs for "flera"). */
-  const create = async (desc: string, count: number, where: Where): Promise<void> => {
-    runner.say('Freebuff', count > 1 ? `Kul! Jag ritar ${count} olika förslag – det tar en liten stund…` : 'Kul! Jag ritar den – det tar en liten stund…');
+  /** The office's own piece a new thing is made from: named, else the best word match, else the AI picks. */
+  const baseFor = async (desc: string, named?: string): Promise<Base | null> => {
+    const sprites = deps.sprites?.();
+    const make = (type: string): Base | null => {
+      let id = type.split(':')[0];
+      if (id === 'WORKSTATION') id = 'PC_FRONT_OFF';
+      const a = catalog().raw(id);
+      const sprite = sprites?.get(id);
+      if (!a || !sprite?.length) return null;
+      return {
+        id,
+        name: catalog().label(id),
+        category: a.category,
+        sprite,
+        footprintW: a.footprintW,
+        footprintH: a.footprintH,
+        wall: !!a.canPlaceOnWalls,
+        surface: !!a.canPlaceOnSurfaces,
+        backgroundTiles: a.backgroundTiles ?? 0,
+      };
+    };
+    if (named) return make(named);
+    for (const w of desc.toLowerCase().split(/[^\p{L}\d_-]+/u)) {
+      if (w.length < 3 || STOP.has(w)) continue;
+      const o = catalog().find(w);
+      if (o) {
+        const b = make(o.id);
+        if (b) return b;
+      }
+    }
+    const offers = catalog().offers.filter((o) => !o.custom && o.id !== 'WORKSTATION');
+    const res = await deps.ask(
+      'Svara ENDAST med ett ID ur listan: den sak i kontoret som bäst kan göras om till det VD:n beskriver (rätt storlek och typ).',
+      `VD:n vill ha: ${desc}\nID: ${offers.map((o) => `${o.id} (${o.label})`).join(', ')}`,
+    );
+    const hit = offers.find((o) => res.text && new RegExp(`\\b${o.id}\\b`).test(res.text));
+    return hit ? make(hit.id) : null;
+  };
+
+  /** Make what the catalog lacks: a version of the office's own art (several designs for "flera"). */
+  const create = async (desc: string, count: number, where: Where, named?: string, replaceUid?: string): Promise<void> => {
+    runner.say('Freebuff', count > 1 ? `Kul! Jag tar fram ${count} olika förslag – det tar en liten stund…` : 'Kul! Jag tar fram den – det tar en liten stund…');
+    const base = await baseFor(desc, named);
+    if (base) runner.say('Freebuff', `Jag utgår från kontorets ${base.name.toLowerCase()} så att den passar in.`);
     const made: string[] = [];
     for (let n = 0; n < count; n++) {
-      const ask = count > 1 ? `${desc}\n(Förslag ${n + 1} av ${count}: gör den tydligt annorlunda än de andra – annan form och färg.)` : desc;
-      const res = await deps.ask(DRAW_PROMPT, ask);
+      const ask = count > 1 ? `${desc}\n(Förslag ${n + 1} av ${count}: gör den tydligt annorlunda än de andra förslagen – andra färger och detaljer.)` : desc;
+      const res = await deps.ask(base ? variantPrompt(base) : DRAW_PROMPT, ask);
       if (!res.text) {
-        runner.say('Freebuff', `Ritningen gick inte: ${res.error ?? 'ingen chatt-AI svarade'}.`);
+        runner.say('Freebuff', `Det gick inte: ${res.error ?? 'ingen chatt-AI svarade'}.`);
         break;
       }
-      const drawn = saveDrawing(res.text);
+      let drawn: { id: string; name: string } | { error: string };
+      if (base) {
+        const px = variantPixels(res.text, base);
+        drawn = 'error' in px ? px : saveVariant(px.name, px.sprite, base);
+      } else {
+        drawn = saveDrawing(res.text);
+      }
       if ('error' in drawn) {
         runner.say('Freebuff', `Förslag ${n + 1} misslyckades: ${drawn.error}.`);
         continue;
       }
       made.push(drawn.id);
-      runner.say('Freebuff', `Ritat: ${drawn.name}${res.who ? ` (ritad av ${res.who})` : ''}. Den finns nu under "Egna saker" i katalogen.`);
+      runner.say('Freebuff', `Klar: ${drawn.name}${res.who ? ` (formgiven av ${res.who})` : ''}. Den finns under "Egna saker".`);
     }
     if (!made.length) return;
     try {
       await deps.reloadFurniture?.();
     } catch (err) {
       runner.say('Freebuff', `Jag kunde inte ladda in den nya saken: ${err instanceof Error ? err.message : String(err)}.`);
+      return;
+    }
+    if (replaceUid) {
+      // A version of a thing in the office: the first design takes its place.
+      run([{ do: 'replace', uid: replaceUid, item: made[0] }], where, desc);
+      if (made.length > 1) runner.say('Freebuff', 'De andra förslagen ligger under "Egna saker" – klicka på en för att byta.');
       return;
     }
     run(made.map((id) => ({ do: 'add' as const, item: id, count: 1 })), where, desc);
@@ -296,7 +383,7 @@ export function registerBuildRoutes(
       if (a.do !== 'create') continue;
       thinking = true;
       try {
-        await create(a.desc, Math.max(1, Math.min(4, a.count ?? 1)), end);
+        await create(a.desc, Math.max(1, Math.min(4, a.count ?? 1)), end, a.base, a.replace);
       } finally {
         thinking = false;
       }
@@ -482,6 +569,11 @@ export function registerBuildRoutes(
       : a.do === 'buildroom' ? 'Bygg ett rum här'
       : a.do === 'clear' ? 'Riv allt här'
       : a.do === 'create' ? `Skapa: ${a.desc}`
+      : a.do === 'recolor' ? `Måla om: ${a.color ?? 'original'}`
+      : a.do === 'move' ? 'Flytta'
+      : a.do === 'rotate' ? 'Vrid'
+      : a.do === 'delete' ? 'Ta bort'
+      : a.do === 'replace' ? `Byt mot: ${label(a.item)}`
       : a.do;
     runner.say('VD', describe + here);
     if (a.do === 'create') {

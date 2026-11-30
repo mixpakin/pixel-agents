@@ -60,6 +60,7 @@ export function registerAiOfficeRoutes(
     furniture?: () => FurnitureAsset[];
     /** Reload furniture and send it to every office (after Freebuff made something). */
     reloadFurniture?: () => Promise<void>;
+    sprites?: () => Map<string, string[][]> | undefined;
   },
 ): void {
   const { store, runtime, ptyManager, privileged } = deps;
@@ -71,6 +72,7 @@ export function registerAiOfficeRoutes(
     privileged,
     furniture: deps.furniture ?? (() => []),
     reloadFurniture: deps.reloadFurniture,
+    sprites: deps.sprites,
     // What the plain parser doesn't understand, a chat AI reads (Nvidia first: it has the biggest quota).
     ask: async (system, user) => {
       const ps = chat.participants();

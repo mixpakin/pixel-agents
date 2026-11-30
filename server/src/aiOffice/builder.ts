@@ -275,6 +275,28 @@ export class Catalog {
     this.offers.sort((a, b) => (a.id === 'WORKSTATION' ? -1 : b.id === 'WORKSTATION' ? 1 : a.label.localeCompare(b.label, 'sv')));
   }
 
+  /** The ways a placed item can face, in turn order (front, side, back, side mirrored). */
+  rotations(type: string): string[] {
+    const a = this.assets.get(baseType(type));
+    if (!a?.groupId) return [type];
+    const members = [...this.assets.values()].filter((x) => x.groupId === a.groupId && x.state !== 'on' && !(x.frame ?? 0) && x.orientation);
+    const by = (o: string) => members.find((x) => x.orientation === o)?.id;
+    const out: string[] = [];
+    const front = by('front');
+    const side = by('side') ?? by('right');
+    const back = by('back');
+    if (front) out.push(front);
+    if (side) out.push(side);
+    if (back) out.push(back);
+    if (side && members.find((x) => x.id === side)?.mirrorSide) out.push(`${side}:left`);
+    return out.length ? out : [type];
+  }
+
+  /** The raw asset (for drawing a variant of it). */
+  raw(type: string): FurnitureAsset | undefined {
+    return this.assets.get(baseType(type));
+  }
+
   /** How a placed item is drawn on the page's map: its picture and size in tiles. */
   asset(type: string): { w: number; h: number; img: string } | undefined {
     const a = this.assets.get(baseType(type));
@@ -700,7 +722,7 @@ export class OfficeBuilder {
     cols: number;
     rows: number;
     tiles: Array<string | null>;
-    furniture: Array<{ col: number; row: number; w: number; h: number; img: string; label: string; flip: boolean }>;
+    furniture: Array<{ uid: string; type: string; col: number; row: number; w: number; h: number; img: string; label: string; flip: boolean; tinted: boolean }>;
   } | null {
     const l = readLayout();
     if (!l) return null;
@@ -717,9 +739,117 @@ export class OfficeBuilder {
         .map((f) => {
           const a = this.catalog().asset(f.type);
           if (!a) return null;
-          return { col: f.col, row: f.row, w: a.w, h: a.h, img: a.img, label: this.catalog().label(f.type), flip: f.type.endsWith(':left') };
+          return { uid: f.uid, type: f.type, col: f.col, row: f.row, w: a.w, h: a.h, img: a.img, label: this.catalog().label(f.type), flip: f.type.endsWith(':left'), tinted: !!f.color };
         })
         .filter((x): x is NonNullable<typeof x> => x !== null),
+    };
+  }
+
+  // ── One placed thing: colour, move, turn, swap, take away ──
+
+  private item(uid: string): { l: Layout; f: Layout['furniture'][number] } | { error: string } {
+    const l = readLayout();
+    const f = l?.furniture.find((x) => x.uid === uid);
+    if (!l || !f) return { error: 'den saken finns inte längre' };
+    return { l, f };
+  }
+
+  recolor(uid: string, color: Color | null, colorName: string): Plan | { error: string } {
+    const it = this.item(uid);
+    if ('error' in it) return it;
+    const label = this.catalog().label(it.f.type);
+    return {
+      title: `${label}: ${colorName}`,
+      reply: color ? `Fixar! Jag målar ${label.toLowerCase()} i ${colorName.toLowerCase()}.` : `Okej, ${label.toLowerCase()} får sina egna färger tillbaka.`,
+      steps: [{ at: { col: it.f.col, row: it.f.row }, ms: 1200, apply: (x) => { const y = x.furniture.find((z) => z.uid === uid); if (y) { if (color) y.color = color; else delete y.color; } } }],
+    };
+  }
+
+  moveItem(uid: string, col: number, row: number): Plan | { error: string } {
+    const it = this.item(uid);
+    if ('error' in it) return it;
+    const d = this.catalog().def(it.f.type);
+    if (!d) return { error: 'den saken känner jag inte igen' };
+    // Aim at the tile clicked: the thing's foot lands there.
+    const at = { col: col, row: d.wall ? row - d.h + 1 : row - d.bg };
+    const moved = { ...it.f, ...at };
+    if (!this.fits(it.l, moved, d, uid)) return { error: 'den får inte plats där (något står i vägen, eller det är vägg/tomt)' };
+    const label = this.catalog().label(it.f.type);
+    const riders = d.desk ? this.ridersOf(it.l, it.f) : [];
+    return {
+      title: `Flytta ${label.toLowerCase()}`,
+      reply: `Jag bär ${label.toLowerCase()} dit${riders.length ? ` (med det som står på)` : ''}.`,
+      steps: [
+        { at: { col: it.f.col, row: it.f.row }, ms: 900, apply: () => {} },
+        { at, ms: 1400, apply: (x) => {
+          const dc = at.col - it.f.col, dr = at.row - it.f.row;
+          for (const y of x.furniture) if (y.uid === uid || riders.includes(y.uid)) { y.col += dc; y.row += dr; }
+        } },
+      ],
+    };
+  }
+
+  /** Surface things standing on a desk (they move with it). */
+  private ridersOf(l: Layout, desk: { col: number; row: number; type: string }): string[] {
+    const d = this.catalog().def(desk.type);
+    if (!d) return [];
+    return l.furniture
+      .filter((f) => this.catalog().def(f.type)?.surface && f.col >= desk.col && f.col < desk.col + d.w && f.row >= desk.row && f.row < desk.row + d.h)
+      .map((f) => f.uid);
+  }
+
+  rotateItem(uid: string): Plan | { error: string } {
+    const it = this.item(uid);
+    if ('error' in it) return it;
+    const turns = this.catalog().rotations(it.f.type);
+    if (turns.length < 2) return { error: `${this.catalog().label(it.f.type).toLowerCase()} går inte att vrida` };
+    const i = turns.indexOf(it.f.type);
+    // The first way that fits where it stands.
+    for (let k = 1; k < turns.length; k++) {
+      const next = turns[(Math.max(0, i) + k) % turns.length];
+      const d = this.catalog().def(next);
+      if (!d) continue;
+      if (!this.fits(it.l, { ...it.f, type: next }, d, uid)) continue;
+      return {
+        title: `Vrid ${this.catalog().label(it.f.type).toLowerCase()}`,
+        reply: `Jag vrider på ${this.catalog().label(it.f.type).toLowerCase()}.`,
+        steps: [{ at: { col: it.f.col, row: it.f.row }, ms: 1000, apply: (x) => { const y = x.furniture.find((z) => z.uid === uid); if (y) y.type = next; } }],
+      };
+    }
+    return { error: 'den får inte plats vriden där – flytta den först' };
+  }
+
+  deleteItem(uid: string): Plan | { error: string } {
+    const it = this.item(uid);
+    if ('error' in it) return it;
+    const label = this.catalog().label(it.f.type);
+    const d = this.catalog().def(it.f.type);
+    const riders = d?.desk ? this.ridersOf(it.l, it.f) : [];
+    return {
+      title: `Ta bort ${label.toLowerCase()}`,
+      reply: `Okej, jag bär ut ${label.toLowerCase()}${riders.length ? ' och det som stod på' : ''}.`,
+      steps: [{ at: { col: it.f.col, row: it.f.row }, ms: 1000, apply: (x) => { x.furniture = x.furniture.filter((y) => y.uid !== uid && !riders.includes(y.uid)); } }],
+    };
+  }
+
+  replaceItem(uid: string, offerId: string): Plan | { error: string } {
+    const it = this.item(uid);
+    if ('error' in it) return it;
+    const offer = this.catalog().offers.find((o) => o.id === offerId);
+    if (!offer || offer.id === 'WORKSTATION') return { error: 'välj en enskild sak att byta till' };
+    const d = this.catalog().def(offer.id);
+    if (!d) return { error: 'den saken känner jag inte igen' };
+    const without = { ...it.l, furniture: it.l.furniture.filter((y) => y.uid !== uid) } as Layout;
+    const spot = this.fits(without, { ...it.f, type: offer.id }, d) ? { col: it.f.col, row: it.f.row } : this.findSpot(without, grow({ col: it.f.col, row: it.f.row, w: 1, h: 1 }, 3), offer.id);
+    if (!spot) return { error: `${offer.label.toLowerCase()} får inte plats där` };
+    const old = this.catalog().label(it.f.type);
+    return {
+      title: `Byt ${old.toLowerCase()} mot ${offer.label.toLowerCase()}`,
+      reply: `Jag byter ut ${old.toLowerCase()} mot ${offer.label.toLowerCase()}.`,
+      steps: [
+        { at: { col: it.f.col, row: it.f.row }, ms: 900, apply: (x) => { x.furniture = x.furniture.filter((y) => y.uid !== uid); } },
+        { at: spot, ms: 1300, apply: (x) => { x.furniture.push({ uid: `fb-${offer.id.toLowerCase()}-${Date.now().toString(36)}`, type: offer.id, ...spot }); } },
+      ],
     };
   }
 

@@ -293,6 +293,7 @@ function registerWhiteboardRoutes(
         ) === 'privileged',
       claudeProvider,
       furniture: () => options.assetCache?.furniture?.catalog ?? [],
+      sprites: () => options.assetCache?.furniture?.sprites,
       reloadFurniture: options.onReloadAssets
         ? async () => {
             await options.onReloadAssets!((msg) => options.store.broadcast(msg as never));
