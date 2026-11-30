@@ -48,6 +48,7 @@ const STAFF_TITLES: Record<string, string> = {
   claude: 'Claude',
   codex: 'GPT',
   freebuff: 'Freebuff',
+  api: 'Chatt-AI',
 };
 
 const FILE_NAME = 'whiteboard.json';
@@ -120,10 +121,14 @@ export function whiteboardAgents(
     if (agent.leadAgentId !== undefined) continue; // teammates follow their lead
     const providerId = agent.providerId ?? 'claude';
     const who = STAFF_TITLES[providerId] ?? providerId;
-    const where = agent.agentName ?? agent.directoryName;
+    const name = agent.agentName
+      ? `${agent.agentName} (${who})`
+      : agent.directoryName
+        ? `${who} · ${agent.directoryName}`
+        : `${who} #${id}`;
     agents.push({
       id,
-      name: where ? `${who} · ${where}` : `${who} #${id}`,
+      name,
       providerId,
       ...(agent.directoryName ? { directoryName: agent.directoryName } : {}),
       status: agent.turnActive ? 'working' : agent.isWaiting ? 'waiting' : 'idle',

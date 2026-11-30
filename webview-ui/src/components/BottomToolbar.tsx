@@ -237,10 +237,10 @@ export function BottomToolbar({
         {isBrowserRuntime && serverToken !== null && (
           <Button
             onClick={() => openWhiteboard(serverToken)}
-            title="AI Office whiteboard: tasks for your agents"
+            title="AI Office HQ: chat, meetings, board and staff"
             className={`${ROW_HEIGHT} press-juice`}
           >
-            Whiteboard
+            HQ
           </Button>
         )}
         {showSettings && (

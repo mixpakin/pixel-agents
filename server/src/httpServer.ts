@@ -30,6 +30,7 @@ import {
   recordUsageReport,
   usageLimitsMessage,
 } from './usageLimits.js';
+import { registerAiOfficeRoutes } from './aiOffice/routes.js';
 import { listDirectories } from './directories.js';
 import { isTerminalCli, launchCliAgent } from './terminal/cliAgentLauncher.js';
 import { launchStandaloneAgent } from './terminal/standaloneAgentLauncher.js';
@@ -258,6 +259,16 @@ function registerWhiteboardRoutes(
     }
     reply.send({ sent: sendTaskToAgent(options.ptyManager, agentId, text) });
   });
+
+  // AI Office HQ: chat staff, group chat, conference room (needs the runtime).
+  if (options.runtime) {
+    registerAiOfficeRoutes(app, {
+      store: options.store,
+      runtime: options.runtime,
+      ptyManager: options.ptyManager,
+      privileged,
+    });
+  }
 
   // Hire: start an AI in an office terminal, in one of the Directories.
   //   POST /api/office/hire  { ai: 'claude' | 'freebuff', directoryPath } → { agentId }

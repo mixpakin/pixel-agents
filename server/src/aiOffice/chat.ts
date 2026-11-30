@@ -1,0 +1,527 @@
+/**
+ * AI Office group chat and conference room.
+ *
+ * The VD (the user) writes in the group chat; every chat employee (API staff
+ * with a key) answers in turn, and its reply shows above its head in the
+ * office. Rounds and calls are capped by settings the VD controls (also with
+ * slash commands in the chat). A meeting runs a number of discussion rounds on
+ * a topic and ends with a short list of ideas the VD approves or rejects.
+ * "Nollställ" stops everything, makes the AIs forget the conversation so far,
+ * and interrupts every terminal agent.
+ */
+
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
+import type { AgentRuntime } from '../agentRuntime.js';
+import type { AgentStateStore } from '../agentStateStore.js';
+import { SERVER_JSON_DIR } from '../constants.js';
+import { writeJsonAtomic } from '../jsonFileWatcher.js';
+import { API_STAFF_PROVIDER_ID } from '../providers/terminal/apiStaff.js';
+import type { TerminalSessions } from '../terminal/terminalSessions.js';
+import type { ChatMessage } from './llm.js';
+import { chatCompletion } from './llm.js';
+import type { ApiStaffMember, StaffRoster } from './staff.js';
+import { loadStaff, targetFor } from './staff.js';
+
+export interface ChatSettings {
+  /** Rounds per VD message: 1 = everyone answers the VD once; more = they
+   *  also answer each other. */
+  chatRounds: number;
+  /** Discussion rounds in a meeting before the summary. */
+  conferenceRounds: number;
+  /** Most ideas a meeting may propose. */
+  ideasMax: number;
+  /** Most model calls one chat message or meeting may spend. */
+  maxCalls: number;
+}
+
+export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
+  chatRounds: 1,
+  conferenceRounds: 2,
+  ideasMax: 5,
+  maxCalls: 20,
+};
+
+const SETTING_LIMITS: Record<keyof ChatSettings, [number, number]> = {
+  chatRounds: [1, 10],
+  conferenceRounds: [1, 10],
+  ideasMax: [1, 20],
+  maxCalls: [1, 200],
+};
+
+export interface ChatEntry {
+  id: number;
+  at: number;
+  /** 'VD', 'System' or an employee's name. */
+  from: string;
+  staffId?: string;
+  text: string;
+  kind: 'chat' | 'meeting' | 'system';
+}
+
+export interface MeetingIdea {
+  title: string;
+  detail: string;
+}
+
+export interface MeetingState {
+  topic: string;
+  status: 'running' | 'decide' | 'done';
+  ideas: MeetingIdea[];
+}
+
+const FILE = 'ai-office-chat.json';
+const MAX_LOG = 300;
+/** Transcript lines an employee is shown. */
+const CONTEXT_LINES = 30;
+/** How long a reply stays above the head. */
+const BUBBLE_MS = 9000;
+/** Characters of a reply shown above the head. */
+const BUBBLE_CHARS = 70;
+
+interface Persisted {
+  settings?: Partial<ChatSettings>;
+  log?: ChatEntry[];
+  memoryFrom?: number;
+}
+
+function clampSetting(key: keyof ChatSettings, value: unknown): number | null {
+  const n = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN;
+  if (!Number.isFinite(n)) return null;
+  const [lo, hi] = SETTING_LIMITS[key];
+  return Math.min(hi, Math.max(lo, Math.round(n)));
+}
+
+/** Pull the first JSON object out of a model's answer. */
+export function parseIdeas(text: string, max: number): MeetingIdea[] {
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    try {
+      const data = JSON.parse(text.slice(start, end + 1)) as { ideas?: unknown };
+      if (Array.isArray(data.ideas)) {
+        return data.ideas
+          .map((i) => {
+            const r = (i ?? {}) as { title?: unknown; detail?: unknown };
+            return {
+              title: typeof r.title === 'string' ? r.title.trim().slice(0, 200) : '',
+              detail: typeof r.detail === 'string' ? r.detail.trim().slice(0, 1000) : '',
+            };
+          })
+          .filter((i) => i.title)
+          .slice(0, max);
+      }
+    } catch {
+      /* fall through to line parsing */
+    }
+  }
+  // No JSON: take numbered or bulleted lines.
+  return text
+    .split('\n')
+    .map((l) => l.replace(/^\s*(?:\d+[.)]|[-*•])\s*/, '').trim())
+    .filter((l) => l.length > 3)
+    .slice(0, max)
+    .map((l) => ({ title: l.slice(0, 200), detail: '' }));
+}
+
+export class AiOfficeChat {
+  settings: ChatSettings = { ...DEFAULT_CHAT_SETTINGS };
+  log: ChatEntry[] = [];
+  meeting: MeetingState | null = null;
+  /** The AIs only see the log from here on (moved by Nollställ). */
+  private memoryFrom = 0;
+  private nextId = 1;
+  private running: { kind: 'chat' | 'meeting'; calls: number; abort: AbortController } | null =
+    null;
+  private bubbleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  constructor(
+    private readonly roster: StaffRoster,
+    private readonly runtime: AgentRuntime,
+    private readonly store: AgentStateStore,
+    private readonly ptyManager: TerminalSessions | undefined,
+  ) {
+    this.load();
+  }
+
+  get busy(): { kind: string; calls: number } | null {
+    return this.running ? { kind: this.running.kind, calls: this.running.calls } : null;
+  }
+
+  // ── Persistence ──────────────────────────────────────────────
+
+  private file(): string {
+    return path.join(os.homedir(), SERVER_JSON_DIR, FILE);
+  }
+
+  private load(): void {
+    try {
+      const data = JSON.parse(fs.readFileSync(this.file(), 'utf-8')) as Persisted;
+      for (const key of Object.keys(DEFAULT_CHAT_SETTINGS) as Array<keyof ChatSettings>) {
+        const v = clampSetting(key, data.settings?.[key]);
+        if (v !== null) this.settings[key] = v;
+      }
+      if (Array.isArray(data.log)) this.log = data.log.slice(-MAX_LOG);
+      this.memoryFrom = typeof data.memoryFrom === 'number' ? data.memoryFrom : 0;
+      this.nextId = (this.log[this.log.length - 1]?.id ?? 0) + 1;
+    } catch {
+      /* fresh start */
+    }
+  }
+
+  private save(): void {
+    try {
+      writeJsonAtomic(this.file(), {
+        settings: this.settings,
+        log: this.log.slice(-MAX_LOG),
+        memoryFrom: this.memoryFrom,
+      });
+    } catch (err) {
+      console.error('[Pixel Agents] AI Office chat save failed:', err);
+    }
+  }
+
+  private add(from: string, text: string, kind: ChatEntry['kind'], staffId?: string): ChatEntry {
+    const entry: ChatEntry = { id: this.nextId++, at: Date.now(), from, text, kind, ...(staffId ? { staffId } : {}) };
+    this.log.push(entry);
+    if (this.log.length > MAX_LOG) this.log.splice(0, this.log.length - MAX_LOG);
+    this.save();
+    return entry;
+  }
+
+  setSettings(patch: Partial<Record<keyof ChatSettings, unknown>>): void {
+    for (const key of Object.keys(DEFAULT_CHAT_SETTINGS) as Array<keyof ChatSettings>) {
+      if (patch[key] === undefined) continue;
+      const v = clampSetting(key, patch[key]);
+      if (v !== null) this.settings[key] = v;
+    }
+    this.save();
+  }
+
+  // ── The office characters ───────────────────────────────────
+
+  private fire(member: ApiStaffMember, hookEventName: string, tool?: { name: string; text: string }): void {
+    if (this.roster.agentIdOf(member.id) === undefined) return;
+    this.runtime.handleHookEvent(API_STAFF_PROVIDER_ID, {
+      session_id: `api-${member.id}`,
+      hook_event_name: hookEventName,
+      ...(tool ? { tool_name: tool.name, tool_input: { text: tool.text } } : {}),
+    });
+  }
+
+  private showThinking(member: ApiStaffMember): void {
+    this.clearBubble(member);
+    this.fire(member, 'PreToolUse', { name: 'Think', text: 'Tänker…' });
+  }
+
+  private showSaying(member: ApiStaffMember, text: string): void {
+    this.fire(member, 'PostToolUse');
+    const short = text.replace(/\s+/g, ' ').trim();
+    const bubble = short.length > BUBBLE_CHARS ? short.slice(0, BUBBLE_CHARS) + '…' : short;
+    this.fire(member, 'PreToolUse', { name: 'Say', text: `"${bubble}"` });
+    this.bubbleTimers.set(
+      member.id,
+      setTimeout(() => this.quiet(member), BUBBLE_MS),
+    );
+  }
+
+  private clearBubble(member: ApiStaffMember): void {
+    const t = this.bubbleTimers.get(member.id);
+    if (t) clearTimeout(t);
+    this.bubbleTimers.delete(member.id);
+  }
+
+  private quiet(member: ApiStaffMember): void {
+    this.clearBubble(member);
+    this.fire(member, 'PostToolUse');
+    this.fire(member, 'Stop');
+  }
+
+  // ── Talking ─────────────────────────────────────────────────
+
+  /** Chat employees who can answer (have a key and a character). */
+  participants(): ApiStaffMember[] {
+    return loadStaff().filter((m) => targetFor(m) !== null && this.roster.agentIdOf(m.id) !== undefined);
+  }
+
+  private transcript(kinds: ChatEntry['kind'][]): string {
+    const lines = this.log
+      .filter((e) => e.id >= this.memoryFrom && kinds.includes(e.kind))
+      .slice(-CONTEXT_LINES)
+      .map((e) => `${e.from}: ${e.text}`);
+    return lines.join('\n');
+  }
+
+  private systemPrompt(member: ApiStaffMember, team: ApiStaffMember[], extra: string): string {
+    const others = team
+      .filter((m) => m.id !== member.id)
+      .map((m) => (m.role ? `${m.name} (${m.role})` : m.name));
+    return [
+      `Du är ${member.name}${member.role ? `, ${member.role}` : ''}, anställd på AI Office:`,
+      'ett litet företag där användaren är VD och fattar alla beslut.',
+      others.length ? `Kollegor: ${others.join(', ')}.` : '',
+      'Det finns också kodare (Claude Code, Codex, Freebuff) som skriver koden när VD godkänt en idé.',
+      extra,
+      'Svara på svenska. Skriv bara ditt eget svar, utan ditt namn först.',
+    ]
+      .filter(Boolean)
+      .join(' ');
+  }
+
+  /** One model call, with the character thinking then speaking. Counts against the cap. */
+  private async speak(
+    member: ApiStaffMember,
+    messages: ChatMessage[],
+    run: { calls: number; abort: AbortController },
+    maxTokens = 400,
+  ): Promise<string | null> {
+    if (run.calls >= this.settings.maxCalls) return null;
+    const target = targetFor(member);
+    if (!target) return null;
+    run.calls++;
+    this.showThinking(member);
+    try {
+      const reply = await chatCompletion(target, messages, { signal: run.abort.signal, maxTokens });
+      if (run.abort.signal.aborted) return null;
+      this.showSaying(member, reply || '…');
+      return reply || '…';
+    } catch (err) {
+      this.quiet(member);
+      if (run.abort.signal.aborted) return null;
+      this.add('System', `${member.name} kunde inte svara (${err instanceof Error ? err.message : String(err)}).`, 'system');
+      return null;
+    }
+  }
+
+  private startRun(kind: 'chat' | 'meeting'): { calls: number; abort: AbortController } | null {
+    if (this.running) return null;
+    this.running = { kind, calls: 0, abort: new AbortController() };
+    return this.running;
+  }
+
+  private endRun(run: { calls: number; abort: AbortController }, stoppedByCap: boolean): void {
+    if (stoppedByCap) {
+      this.add('System', `Gränsen på ${this.settings.maxCalls} anrop nåddes – AI:erna pausar. Ändra med /maxanrop.`, 'system');
+    }
+    if (this.running && this.running.abort === run.abort) this.running = null;
+  }
+
+  /** Handle a slash command. Returns true when the text was one. */
+  private command(text: string): boolean {
+    const m = /^\/(\S+)\s*(.*)$/.exec(text.trim());
+    if (!m) return false;
+    const [, cmd, arg] = m;
+    const keys: Record<string, keyof ChatSettings> = {
+      rundor: 'chatRounds',
+      'mötesrundor': 'conferenceRounds',
+      'idéer': 'ideasMax',
+      ideer: 'ideasMax',
+      maxanrop: 'maxCalls',
+    };
+    const key = keys[cmd.toLowerCase()];
+    if (key) {
+      this.setSettings({ [key]: arg });
+      this.add('System', `${cmd} = ${this.settings[key]}`, 'system');
+      return true;
+    }
+    if (cmd.toLowerCase() === 'nollställ' || cmd.toLowerCase() === 'nollstall') {
+      this.reset();
+      return true;
+    }
+    this.add(
+      'System',
+      'Kommandon: /rundor N, /mötesrundor N, /idéer N, /maxanrop N, /nollställ',
+      'system',
+    );
+    return true;
+  }
+
+  /** The VD writes in the group chat. Answers arrive in the log as they come. */
+  post(text: string): { ok: boolean; error?: string } {
+    const clean = text.trim().slice(0, 4000);
+    if (!clean) return { ok: false, error: 'tomt meddelande' };
+    if (clean.startsWith('/')) {
+      this.command(clean);
+      return { ok: true };
+    }
+    this.add('VD', clean, 'chat');
+    const team = this.participants();
+    if (team.length === 0) {
+      this.add('System', 'Ingen i chatten ännu – anställ en AI med API-nyckel under Personal.', 'system');
+      return { ok: true };
+    }
+    // "@Namn ..." talks to one employee only.
+    const mention = /^@(\S+)/.exec(clean)?.[1]?.toLowerCase();
+    const addressed = mention ? team.filter((m) => m.name.toLowerCase().startsWith(mention)) : [];
+    const speakers = addressed.length ? addressed : team;
+    const run = this.startRun('chat');
+    if (!run) {
+      this.add('System', 'AI:erna pratar redan – vänta eller tryck Nollställ.', 'system');
+      return { ok: true };
+    }
+    void this.chatRounds(speakers, team, run);
+    return { ok: true };
+  }
+
+  private async chatRounds(
+    speakers: ApiStaffMember[],
+    team: ApiStaffMember[],
+    run: { calls: number; abort: AbortController },
+  ): Promise<void> {
+    let capped = false;
+    try {
+      for (let round = 0; round < this.settings.chatRounds; round++) {
+        for (const member of speakers) {
+          if (run.abort.signal.aborted) return;
+          if (run.calls >= this.settings.maxCalls) {
+            capped = true;
+            return;
+          }
+          const extra =
+            round === 0
+              ? 'Ni är i gruppchatten. Svara kort och personligt (högst 3 meningar) om inte VD ber om mer.'
+              : 'Reagera kort på vad kollegorna just sa – håll med, bygg vidare eller ifrågasätt (högst 2 meningar).';
+          const reply = await this.speak(
+            member,
+            [
+              { role: 'system', content: this.systemPrompt(member, team, extra) },
+              { role: 'user', content: `Gruppchatten hittills:\n${this.transcript(['chat'])}\n\nSkriv nu ditt svar som ${member.name}.` },
+            ],
+            run,
+          );
+          if (reply) this.add(member.name, reply, 'chat', member.id);
+        }
+      }
+    } finally {
+      this.endRun(run, capped);
+    }
+  }
+
+  /** Start a meeting in the conference room. */
+  startMeeting(topic: string, staffIds?: string[]): { ok: boolean; error?: string } {
+    const clean = topic.trim().slice(0, 2000);
+    if (!clean) return { ok: false, error: 'skriv vad mötet gäller' };
+    let team = this.participants();
+    if (staffIds?.length) team = team.filter((m) => staffIds.includes(m.id));
+    if (team.length === 0) return { ok: false, error: 'ingen AI med API-nyckel att bjuda in' };
+    const run = this.startRun('meeting');
+    if (!run) return { ok: false, error: 'AI:erna är redan upptagna – tryck Nollställ först' };
+    this.meeting = { topic: clean, status: 'running', ideas: [] };
+    this.add('VD', `Möte: ${clean}`, 'meeting');
+    void this.meetingRounds(team, run);
+    return { ok: true };
+  }
+
+  private async meetingRounds(
+    team: ApiStaffMember[],
+    run: { calls: number; abort: AbortController },
+  ): Promise<void> {
+    let capped = false;
+    const topic = this.meeting?.topic ?? '';
+    try {
+      for (let round = 0; round < this.settings.conferenceRounds; round++) {
+        for (const member of team) {
+          if (run.abort.signal.aborted) return;
+          if (run.calls >= this.settings.maxCalls) {
+            capped = true;
+            break;
+          }
+          const extra = `Ni sitter i konferensrummet. Mötet gäller: "${topic}". Runda ${round + 1} av ${this.settings.conferenceRounds}. Kom med konkreta förslag, bygg vidare på eller ifrågasätt kollegornas. Högst 4 meningar.`;
+          const reply = await this.speak(
+            member,
+            [
+              { role: 'system', content: this.systemPrompt(member, team, extra) },
+              { role: 'user', content: `Mötet hittills:\n${this.meetingTranscript()}\n\nDin tur, ${member.name}.` },
+            ],
+            run,
+          );
+          if (reply) this.add(member.name, reply, 'meeting', member.id);
+        }
+        if (capped) break;
+      }
+      if (run.abort.signal.aborted) return;
+      // The first participant writes the minutes: the ideas to decide on.
+      const secretary = team[0];
+      const summary = await this.speak(
+        secretary,
+        [
+          {
+            role: 'system',
+            content: `Du är ${secretary.name} och skriver protokoll. Svara ENDAST med JSON: {"ideas":[{"title":"kort titel","detail":"en eller två meningar"}]}. Högst ${this.settings.ideasMax} idéer, på svenska.`,
+          },
+          { role: 'user', content: `Mötet gällde: "${topic}"\n\n${this.meetingTranscript()}\n\nSammanfatta till konkreta idéer för VD att godkänna.` },
+        ],
+        // Room for the minutes even when the rounds used the cap.
+        { calls: Math.min(run.calls, this.settings.maxCalls - 1), abort: run.abort },
+        900,
+      );
+      if (run.abort.signal.aborted || !this.meeting) return;
+      const ideas = summary ? parseIdeas(summary, this.settings.ideasMax) : [];
+      this.meeting = { topic, status: 'decide', ideas };
+      this.add(
+        'System',
+        ideas.length
+          ? `Mötet är klart: ${ideas.length} förslag väntar på ditt beslut.`
+          : 'Mötet är klart men gav inga förslag.',
+        'meeting',
+      );
+    } finally {
+      this.endRun(run, capped);
+    }
+  }
+
+  private meetingTranscript(): string {
+    const lastStart = [...this.log].reverse().find((e) => e.kind === 'meeting' && e.from === 'VD');
+    return this.log
+      .filter((e) => e.kind === 'meeting' && e.id >= (lastStart?.id ?? 0))
+      .slice(-CONTEXT_LINES)
+      .map((e) => `${e.from}: ${e.text}`)
+      .join('\n');
+  }
+
+  /** The VD's decision on the meeting's ideas (indexes into meeting.ideas). */
+  decide(approved: number[]): MeetingIdea[] {
+    if (!this.meeting || this.meeting.status !== 'decide') return [];
+    const ideas = this.meeting.ideas;
+    const yes = ideas.filter((_, i) => approved.includes(i));
+    const no = ideas.filter((_, i) => !approved.includes(i));
+    this.add(
+      'VD',
+      [
+        yes.length ? `Godkänt: ${yes.map((i) => i.title).join('; ')}.` : '',
+        no.length ? `Nej till: ${no.map((i) => i.title).join('; ')}.` : '',
+      ]
+        .filter(Boolean)
+        .join(' ') || 'Inget beslut.',
+      'meeting',
+    );
+    this.meeting = { ...this.meeting, status: 'done' };
+    return yes;
+  }
+
+  /** Stop everyone: abort the run, forget the conversation, interrupt terminals. */
+  reset(): void {
+    this.running?.abort.abort();
+    this.running = null;
+    for (const member of loadStaff()) this.quiet(member);
+    let interrupted = 0;
+    if (this.ptyManager) {
+      for (const [id] of this.store) {
+        const session = this.ptyManager.get(id);
+        if (session && !session.hasExited) {
+          session.write('\x1b'); // Esc: Claude Code and most agent TUIs stop the current turn
+          interrupted++;
+        }
+      }
+    }
+    this.meeting = null;
+    this.memoryFrom = this.nextId;
+    this.add(
+      'System',
+      `Nollställt: allt prat stoppat och AI:erna har glömt samtalet${interrupted ? `, ${interrupted} terminal(er) avbrutna` : ''}.`,
+      'system',
+    );
+  }
+}

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Whiteboard – AI Office</title>
+<title>AI Office HQ</title>
 <link rel="icon" href="/favicon.ico">
 <style>
 @font-face {
@@ -27,86 +27,95 @@
 }
 * { box-sizing: border-box; }
 body {
-  margin: 0;
-  background: var(--bg-dark);
-  color: var(--text);
-  font-family: 'FS Pixel Sans', system-ui, sans-serif;
-  font-size: 15px;
-  min-height: 100vh;
+  margin: 0; background: var(--bg-dark); color: var(--text);
+  font-family: 'FS Pixel Sans', system-ui, sans-serif; font-size: 15px; min-height: 100vh;
 }
 button, input, select, textarea { font-family: inherit; font-size: 14px; }
 button {
-  background: var(--card);
-  color: var(--text);
-  border: 2px solid var(--border);
-  border-radius: 0;
-  padding: 6px 10px;
-  cursor: pointer;
-  box-shadow: var(--shadow);
+  background: var(--card); color: var(--text); border: 2px solid var(--border); border-radius: 0;
+  padding: 6px 10px; cursor: pointer; box-shadow: var(--shadow);
 }
 button:hover { border-color: var(--accent-bright); }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 button.primary:hover { background: var(--accent-bright); }
+button.danger { background: #5a2330; border-color: var(--red); color: #fff; }
+button.danger:hover { background: var(--red); }
 button:disabled { opacity: .45; cursor: default; }
 input, select, textarea {
-  background: var(--bg-dark);
-  color: var(--text);
-  border: 2px solid var(--border);
-  border-radius: 0;
+  background: var(--bg-dark); color: var(--text); border: 2px solid var(--border); border-radius: 0;
   padding: 7px 8px;
 }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent-bright); }
+input[type=number] { width: 70px; }
+a { color: var(--accent-bright); }
 header {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-  gap: 12px; padding: 14px 18px; background: var(--bg); border-bottom: 2px solid var(--border);
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 12px 18px; background: var(--bg); border-bottom: 2px solid var(--border);
 }
 header h1 { margin: 0; font-size: 22px; font-weight: normal; }
 header .sub { color: var(--muted); font-size: 13px; }
-a.back { color: var(--accent-bright); text-decoration: none; }
+.head-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+a.back { text-decoration: none; }
 a.back:hover { text-decoration: underline; }
-.add {
-  display: flex; flex-wrap: wrap; gap: 8px; padding: 14px 18px; background: var(--bg);
-  border-bottom: 2px solid var(--border);
+nav.tabs { display: flex; gap: 0; padding: 0 18px; background: var(--bg); border-bottom: 2px solid var(--border); flex-wrap: wrap; }
+nav.tabs button { box-shadow: none; border: 0; border-bottom: 3px solid transparent; background: none; padding: 12px 16px; color: var(--muted); }
+nav.tabs button.on { color: var(--text); border-bottom-color: var(--accent-bright); }
+.page { display: none; }
+.page.on { display: block; }
+.bar {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px 18px;
+  background: var(--bg); border-bottom: 2px solid var(--border);
 }
-.add input { flex: 1 1 280px; min-width: 0; }
-.hire { align-items: center; }
-.hire .label { color: var(--muted); }
-.hire .hint { color: var(--muted); font-size: 13px; }
+.bar input.grow { flex: 1 1 280px; min-width: 0; }
+.hint { color: var(--muted); font-size: 13px; }
 .board {
   display: grid; grid-template-columns: repeat(5, minmax(220px, 1fr)); gap: 12px;
   padding: 16px 18px 40px; overflow-x: auto;
 }
-.col {
-  background: var(--panel); border: 2px solid var(--border); box-shadow: var(--shadow);
-  display: flex; flex-direction: column; min-height: 320px;
-}
+.col { background: var(--panel); border: 2px solid var(--border); box-shadow: var(--shadow); display: flex; flex-direction: column; min-height: 320px; }
 .col.drop { border-color: var(--accent-bright); }
-.col h2 {
-  margin: 0; padding: 10px 12px; font-size: 15px; font-weight: normal; background: var(--bg);
-  border-bottom: 2px solid var(--border); display: flex; justify-content: space-between;
-}
+.col h2 { margin: 0; padding: 10px 12px; font-size: 15px; font-weight: normal; background: var(--bg); border-bottom: 2px solid var(--border); display: flex; justify-content: space-between; }
 .col h2 .count { color: var(--muted); }
 .cards { display: flex; flex-direction: column; gap: 10px; padding: 10px; flex: 1; }
 .empty { color: var(--muted); font-size: 13px; padding: 6px 2px; }
-.card {
-  background: var(--card); border: 2px solid var(--border); padding: 10px; display: flex;
-  flex-direction: column; gap: 8px; cursor: grab;
-}
+.card { background: var(--card); border: 2px solid var(--border); padding: 10px; display: flex; flex-direction: column; gap: 8px; cursor: grab; }
 .card.dragging { opacity: .4; }
 .card .title { line-height: 1.35; word-break: break-word; }
 .card .note { color: var(--muted); font-size: 13px; line-height: 1.35; white-space: pre-wrap; word-break: break-word; }
 .card select { width: 100%; }
-.card .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .card .row button { padding: 4px 8px; font-size: 13px; }
 .status { font-size: 12px; display: flex; align-items: center; gap: 6px; color: var(--muted); }
-.dot { width: 8px; height: 8px; display: inline-block; background: var(--muted); }
+.dot { width: 8px; height: 8px; display: inline-block; background: var(--muted); flex: none; }
 .dot.working { background: var(--green); }
 .dot.waiting { background: var(--amber); }
-.toast {
-  position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--bg);
-  border: 2px solid var(--accent); padding: 10px 14px; box-shadow: var(--shadow); display: none;
-  max-width: 90vw;
-}
+.dot.away { background: var(--red); }
+.wrap { max-width: 1100px; margin: 0 auto; padding: 16px 18px 40px; display: flex; flex-direction: column; gap: 16px; }
+.box { background: var(--panel); border: 2px solid var(--border); box-shadow: var(--shadow); padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.box h3 { margin: 0; font-size: 16px; font-weight: normal; }
+.log { display: flex; flex-direction: column; gap: 10px; padding: 14px; background: var(--panel); border: 2px solid var(--border); height: 52vh; overflow-y: auto; }
+.msg { max-width: 80%; padding: 8px 10px; background: var(--card); border: 2px solid var(--border); line-height: 1.4; white-space: pre-wrap; word-break: break-word; }
+.msg .who { font-size: 12px; color: var(--accent-bright); margin-bottom: 3px; }
+.msg.vd { align-self: flex-end; background: #3a2f6b; border-color: var(--accent); }
+.msg.vd .who { color: #cfc4ff; }
+.msg.system { align-self: center; background: none; border: 0; color: var(--muted); font-size: 13px; text-align: center; max-width: 95%; }
+.settings { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; font-size: 13px; color: var(--muted); }
+.settings label { display: flex; gap: 6px; align-items: center; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+.field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+.field input, .field select { color: var(--text); font-size: 14px; }
+.staff { display: flex; flex-direction: column; gap: 10px; }
+.person { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px; background: var(--card); border: 2px solid var(--border); }
+.person .name { min-width: 160px; }
+.person input.nm { width: 170px; }
+.person .meta { color: var(--muted); font-size: 12px; flex: 1 1 200px; }
+.idea { display: flex; gap: 10px; align-items: flex-start; padding: 10px; background: var(--card); border: 2px solid var(--border); }
+.idea input { margin-top: 3px; }
+.idea .d { color: var(--muted); font-size: 13px; margin-top: 3px; }
+.checks { display: flex; flex-wrap: wrap; gap: 12px; font-size: 13px; }
+.checks label { display: flex; gap: 6px; align-items: center; }
+.busy { color: var(--green); font-size: 13px; }
+.toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--bg); border: 2px solid var(--accent); padding: 10px 14px; box-shadow: var(--shadow); display: none; max-width: 90vw; z-index: 10; }
 .toast.show { display: block; }
 .error { color: var(--red); }
 </style>
@@ -114,30 +123,112 @@ a.back:hover { text-decoration: underline; }
 <body>
 <header>
   <div>
-    <h1>Whiteboard</h1>
+    <h1>AI Office HQ</h1>
     <div class="sub" id="summary">Laddar…</div>
   </div>
-  <a class="back" id="back" href="/">← Tillbaka till kontoret</a>
+  <div class="head-actions">
+    <span class="busy" id="busy"></span>
+    <button class="danger" type="button" id="resetBtn" title="Stoppa allt prat, låt AI:erna glömma samtalet och avbryt alla terminaler">Nollställ alla</button>
+    <a class="back" id="back" href="/">← Tillbaka till kontoret</a>
+  </div>
 </header>
 
-<form class="add hire" id="hireForm" autocomplete="off">
-  <span class="label">Anställ:</span>
-  <select id="hireAi" aria-label="Vilken AI">
-    <option value="claude">Claude</option>
-    <option value="freebuff">Freebuff</option>
-  </select>
-  <select id="hireDir" aria-label="I vilken mapp"></select>
-  <button class="primary" type="submit" id="hireBtn">Anställ</button>
-  <span class="hint" id="hireHint"></span>
-</form>
+<nav class="tabs" id="tabs">
+  <button type="button" data-tab="chat">Gruppchatt</button>
+  <button type="button" data-tab="meet">Konferensrum</button>
+  <button type="button" data-tab="board">Tavla</button>
+  <button type="button" data-tab="staff">Personal</button>
+</nav>
 
-<form class="add" id="addForm" autocomplete="off">
-  <input id="newTitle" maxlength="500" placeholder="Ny uppgift, t.ex. &quot;Gör bokningsformuläret mobilvänligt&quot;" aria-label="Ny uppgift">
-  <select id="newAgent" aria-label="Ge till"></select>
-  <button class="primary" type="submit">Lägg till</button>
-</form>
+<section class="page" id="page-chat">
+  <div class="wrap">
+    <div class="log" id="chatLog"></div>
+    <form class="row" id="chatForm" autocomplete="off">
+      <input id="chatText" style="flex:1 1 300px" maxlength="4000" placeholder="Skriv till alla… (@Namn för en person, /rundor 2, /maxanrop 30)">
+      <button class="primary" type="submit">Skicka</button>
+    </form>
+    <div class="settings">
+      <label>Rundor per meddelande <input type="number" min="1" max="10" data-setting="chatRounds"></label>
+      <label>Max anrop per gång <input type="number" min="1" max="200" data-setting="maxCalls"></label>
+      <span>1 runda = alla svarar dig en gång. Fler rundor = de pratar med varandra.</span>
+    </div>
+    <div class="hint">Chatt-AI:erna (anställda med API-nyckel) svarar här och i en pratbubbla över huvudet i kontoret. Kodarna i terminalen (Claude, Freebuff, Codex) får sina uppgifter via Tavlan.</div>
+  </div>
+</section>
 
-<main class="board" id="board"></main>
+<section class="page" id="page-meet">
+  <div class="wrap">
+    <div class="box">
+      <h3>Nytt möte</h3>
+      <textarea id="meetTopic" rows="2" maxlength="2000" placeholder="Vad ska mötet handla om? T.ex. &quot;Hur ska marknaden i farmingspelet fungera?&quot;"></textarea>
+      <div class="checks" id="meetWho"></div>
+      <div class="settings">
+        <label>Mötesrundor <input type="number" min="1" max="10" data-setting="conferenceRounds"></label>
+        <label>Max idéer <input type="number" min="1" max="20" data-setting="ideasMax"></label>
+        <label>Max anrop <input type="number" min="1" max="200" data-setting="maxCalls"></label>
+      </div>
+      <div class="row"><button class="primary" type="button" id="meetStart">Starta mötet</button><span class="hint" id="meetHint"></span></div>
+    </div>
+    <div class="box" id="decideBox" style="display:none">
+      <h3>Förslag att besluta</h3>
+      <div class="hint" id="decideTopic"></div>
+      <div class="staff" id="ideas"></div>
+      <div class="row">
+        <button class="primary" type="button" id="approveBtn">Godkänn markerade → Tavlan</button>
+        <button type="button" id="rejectAllBtn">Avslå alla</button>
+      </div>
+    </div>
+    <div class="log" id="meetLog"></div>
+  </div>
+</section>
+
+<section class="page" id="page-board">
+  <form class="bar" id="addForm" autocomplete="off">
+    <input class="grow" id="newTitle" maxlength="500" placeholder="Ny uppgift, t.ex. &quot;Gör bokningsformuläret mobilvänligt&quot;" aria-label="Ny uppgift">
+    <select id="newAgent" aria-label="Ge till"></select>
+    <button class="primary" type="submit">Lägg till</button>
+  </form>
+  <main class="board" id="board"></main>
+</section>
+
+<section class="page" id="page-staff">
+  <div class="wrap">
+    <div class="box">
+      <h3>Alla i kontoret</h3>
+      <div class="hint">Döp om vem som helst – namnet syns över huvudet i kontoret.</div>
+      <div class="staff" id="people"></div>
+    </div>
+
+    <form class="box" id="apiHireForm" autocomplete="off">
+      <h3>Anställ chatt-AI med API-nyckel</h3>
+      <div class="grid2">
+        <label class="field">Namn <input id="apiName" maxlength="40" placeholder="t.ex. Gemma"></label>
+        <label class="field">Roll / personlighet <input id="apiRole" maxlength="300" placeholder="t.ex. kreativ idéspruta"></label>
+        <label class="field">Tjänst <select id="apiService"></select></label>
+        <label class="field">Modell <input id="apiModel" placeholder=""></label>
+        <label class="field" id="apiBaseWrap" style="display:none">Bas-URL <input id="apiBase" placeholder="https://…/v1"></label>
+        <label class="field">API-nyckel <input id="apiKey" type="password" autocomplete="off" placeholder="klistra in nyckeln"></label>
+      </div>
+      <div class="row"><button class="primary" type="submit">Anställ</button><span class="hint" id="apiKeyHint"></span></div>
+      <div class="hint">Nyckeln sparas bara på din dator (~/.pixel-agents/ai-office-keys.json) och skickas aldrig tillbaka till sidan.</div>
+    </form>
+
+    <form class="box" id="hireForm" autocomplete="off">
+      <h3>Anställ kodare (terminal)</h3>
+      <div class="row">
+        <select id="hireAi" aria-label="Vilken AI">
+          <option value="claude">Claude</option>
+          <option value="freebuff">Freebuff</option>
+        </select>
+        <select id="hireDir" aria-label="I vilken mapp"></select>
+        <button class="primary" type="submit" id="hireBtn">Anställ</button>
+        <span class="hint" id="hireHint"></span>
+      </div>
+      <div class="hint">GPT (Codex): starta <code>codex</code> i en terminal – den dyker upp av sig själv.</div>
+    </form>
+  </div>
+</section>
+
 <div class="toast" id="toast" role="status"></div>
 
 <script>
@@ -150,88 +241,220 @@ a.back:hover { text-decoration: underline; }
     { id: 'review', title: 'Granskas' },
     { id: 'done', title: 'Klart' },
   ];
-  const POLL_MS = 3000;
   const token = new URLSearchParams(location.search).get('token') || '';
-  const api = (path) => `${path}?token=${encodeURIComponent(token)}`;
+  const api = (p) => `${p}?token=${encodeURIComponent(token)}`;
+  const $ = (id) => document.getElementById(id);
+  $('back').href = `/?token=${encodeURIComponent(token)}`;
 
-  document.getElementById('back').href = `/?token=${encodeURIComponent(token)}`;
+  function toast(text, isError) {
+    const t = $('toast');
+    t.textContent = text;
+    t.className = 'toast show' + (isError ? ' error' : '');
+    clearTimeout(toast.t);
+    toast.t = setTimeout(() => { t.className = 'toast'; }, 4500);
+  }
+  function el(tag, props, ...children) {
+    const node = document.createElement(tag);
+    if (props) {
+      for (const [k, v] of Object.entries(props)) {
+        if (k === 'class') node.className = v;
+        else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+        else if (k === 'value') node.value = v;
+        else if (k === 'checked') node.checked = !!v;
+        else if (v !== undefined && v !== null && v !== false) node.setAttribute(k, v === true ? '' : v);
+      }
+    }
+    for (const c of children) {
+      if (c === null || c === undefined || c === false) continue;
+      node.append(c.nodeType ? c : document.createTextNode(String(c)));
+    }
+    return node;
+  }
+  async function call(path, method, body) {
+    const res = await fetch(api(path), {
+      method: method || 'GET',
+      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (res.status === 401) throw new Error('Saknar behörighet – öppna HQ från kontoret.');
+    let data = {};
+    try { data = await res.json(); } catch {}
+    if (!res.ok) throw new Error(data.error || `Fel ${res.status}`);
+    return data;
+  }
+  function editing(container) {
+    const a = document.activeElement;
+    return a && container.contains(a) && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName);
+  }
 
+  // ── Tabs ─────────────────────────────────────────────────
+  let tab = 'chat';
+  try { tab = localStorage.getItem('aioffice-tab') || 'chat'; } catch {}
+  function showTab(name) {
+    tab = name;
+    try { localStorage.setItem('aioffice-tab', name); } catch {}
+    for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('on', b.dataset.tab === name);
+    for (const p of document.querySelectorAll('.page')) p.classList.toggle('on', p.id === `page-${name}`);
+    chatRef.v = ''; meetRef.v = ''; peopleKey = ''; boardKey = '';
+    renderAll(true);
+  }
+  $('tabs').addEventListener('click', (e) => { if (e.target.dataset && e.target.dataset.tab) showTab(e.target.dataset.tab); });
+
+  // ── State ────────────────────────────────────────────────
   let tasks = [];
   let agents = [];
   let directories = [];
   let canHire = false;
-  let lastRendered = '';
-  /** Tasks whose agent was seen working after the task was sent. */
+  let hq = { staff: [], services: [], settings: {}, log: [], busy: null, meeting: null };
   const workedSinceSend = new Set();
 
-  const $board = document.getElementById('board');
-  const $summary = document.getElementById('summary');
-  const $newAgent = document.getElementById('newAgent');
-  const $toast = document.getElementById('toast');
-
-  function toast(text, isError) {
-    $toast.textContent = text;
-    $toast.className = 'toast show' + (isError ? ' error' : '');
-    clearTimeout(toast.t);
-    toast.t = setTimeout(() => { $toast.className = 'toast'; }, 3500);
+  // ── Settings ─────────────────────────────────────────────
+  for (const input of document.querySelectorAll('[data-setting]')) {
+    input.addEventListener('change', async () => {
+      try {
+        const data = await call('/api/aioffice/settings', 'POST', { [input.dataset.setting]: Number(input.value) });
+        hq.settings = data.settings;
+        renderSettings();
+        toast('Sparat');
+      } catch (err) { toast(err.message, true); }
+    });
   }
-
-  function newId() {
-    return 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-  }
-
-  function agentById(id) {
-    return agents.find((a) => a.id === id);
-  }
-
-  async function load() {
-    const res = await fetch(api('/api/whiteboard'));
-    if (res.status === 401) throw new Error('Saknar behörighet – öppna whiteboarden från kontoret.');
-    if (!res.ok) throw new Error('Kunde inte läsa whiteboarden.');
-    const data = await res.json();
-    return data;
-  }
-
-  async function save() {
-    try {
-      const res = await fetch(api('/api/whiteboard'), {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tasks }),
-      });
-      if (!res.ok) throw new Error();
-    } catch {
-      toast('Kunde inte spara – är AI Office igång?', true);
+  function renderSettings() {
+    for (const input of document.querySelectorAll('[data-setting]')) {
+      if (document.activeElement === input) continue;
+      const v = hq.settings[input.dataset.setting];
+      if (v !== undefined) input.value = v;
     }
   }
 
+  // ── Reset ────────────────────────────────────────────────
+  $('resetBtn').addEventListener('click', async () => {
+    if (!confirm('Nollställ alla? Allt prat stoppas, AI:erna glömmer samtalet och alla terminaler får Esc (avbryt).')) return;
+    try { await call('/api/aioffice/reset', 'POST', {}); toast('Alla nollställda'); poll(); }
+    catch (err) { toast(err.message, true); }
+  });
+
+  // ── Chat log ─────────────────────────────────────────────
+  const chatRef = { v: '', first: true };
+  const meetRef = { v: '', first: true };
+  function renderLog($log, kinds, ref) {
+    const entries = hq.log.filter((e) => kinds.includes(e.kind));
+    const key = entries.length + ':' + (entries.length ? entries[entries.length - 1].id : 0);
+    if (key === ref.v) return;
+    ref.v = key;
+    const atBottom = $log.scrollHeight - $log.scrollTop - $log.clientHeight < 60;
+    $log.replaceChildren(
+      ...(entries.length
+        ? entries.map((e) => {
+            if (e.kind === 'system' || e.from === 'System') return el('div', { class: 'msg system' }, e.text);
+            const vd = e.from === 'VD';
+            return el('div', { class: vd ? 'msg vd' : 'msg' }, el('div', { class: 'who' }, vd ? 'Du (VD)' : e.from), e.text);
+          })
+        : [el('div', { class: 'msg system' }, 'Inget här än. Säg hej!')]),
+    );
+    if (atBottom || ref.first) $log.scrollTop = $log.scrollHeight;
+    ref.first = false;
+  }
+  $('chatForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const text = $('chatText').value.trim();
+    if (!text) return;
+    $('chatText').value = '';
+    try { await call('/api/aioffice/chat', 'POST', { text }); poll(); }
+    catch (err) { toast(err.message, true); $('chatText').value = text; }
+  });
+
+  // ── Meeting ──────────────────────────────────────────────
+  function renderMeeting() {
+    const who = $('meetWho');
+    if (!editing(who)) {
+      const chatters = hq.staff.filter((m) => m.hasKey && m.agentId !== null);
+      const key = JSON.stringify(chatters.map((m) => [m.id, m.name]));
+      if (who.dataset.key !== key) {
+        const keep = new Set([...who.querySelectorAll('input:checked')].map((i) => i.value));
+        const firstTime = !who.dataset.key;
+        who.dataset.key = key;
+        who.replaceChildren(
+          ...(chatters.length
+            ? chatters.map((m) => el('label', null, el('input', { type: 'checkbox', value: m.id, checked: firstTime || keep.has(m.id) }), m.name))
+            : [el('span', { class: 'hint' }, 'Anställ chatt-AI:er under Personal för att hålla möten.')]),
+        );
+      }
+    }
+    $('meetStart').disabled = !!hq.busy;
+    $('meetHint').textContent = hq.busy ? 'AI:erna är upptagna…' : '';
+    const m = hq.meeting;
+    if (m && m.status === 'decide' && m.ideas.length) {
+      $('decideBox').style.display = '';
+      $('decideTopic').textContent = `Mötet: ${m.topic}`;
+      const ideasEl = $('ideas');
+      const key = JSON.stringify(m.ideas);
+      if (ideasEl.dataset.key !== key) {
+        ideasEl.dataset.key = key;
+        ideasEl.replaceChildren(...m.ideas.map((idea, i) =>
+          el('label', { class: 'idea' },
+            el('input', { type: 'checkbox', value: String(i), checked: true }),
+            el('div', null, el('div', null, idea.title), idea.detail ? el('div', { class: 'd' }, idea.detail) : null),
+          )));
+      }
+    } else {
+      $('decideBox').style.display = 'none';
+    }
+  }
+  $('meetStart').addEventListener('click', async () => {
+    const topic = $('meetTopic').value.trim();
+    if (!topic) { toast('Skriv vad mötet ska handla om', true); return; }
+    const staffIds = [...$('meetWho').querySelectorAll('input:checked')].map((i) => i.value);
+    try {
+      const r = await call('/api/aioffice/meeting', 'POST', { topic, staffIds });
+      if (!r.ok) throw new Error(r.error || 'Kunde inte starta');
+      $('meetTopic').value = '';
+      toast('Mötet har börjat');
+      poll();
+    } catch (err) { toast(err.message, true); }
+  });
+  async function decide(indexes) {
+    try {
+      const r = await call('/api/aioffice/meeting/decide', 'POST', { approved: indexes });
+      const ideas = r.ideas || [];
+      for (const idea of ideas) {
+        const task = { id: newId(), title: idea.title.slice(0, 500), column: 'todo', createdAt: Date.now() };
+        if (idea.detail) task.note = idea.detail.slice(0, 4000);
+        tasks.push(task);
+      }
+      if (ideas.length) { await saveTasks(); toast(`${ideas.length} idé(er) lagda på Tavlan under "Att göra"`); }
+      else toast('Alla förslag avslagna');
+      poll();
+    } catch (err) { toast(err.message, true); }
+  }
+  $('approveBtn').addEventListener('click', () => decide([...$('ideas').querySelectorAll('input:checked')].map((i) => Number(i.value))));
+  $('rejectAllBtn').addEventListener('click', () => decide([]));
+
+  // ── Board ────────────────────────────────────────────────
+  const $board = $('board');
+  const $newAgent = $('newAgent');
+  let boardKey = '';
+  function newId() { return 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+  function agentById(id) { return agents.find((a) => a.id === id); }
+  async function saveTasks() {
+    try { await call('/api/whiteboard', 'PUT', { tasks }); }
+    catch { toast('Kunde inte spara Tavlan – är AI Office igång?', true); }
+  }
   async function sendTask(task) {
     const agent = agentById(task.agentId);
     if (!agent) return;
     const text = task.note ? `${task.title} — ${task.note}` : task.title;
     try {
-      const res = await fetch(api('/api/whiteboard/send'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ agentId: agent.id, text }),
-      });
-      const data = await res.json();
-      if (!data.sent) {
-        toast(`${agent.name} har ingen terminal i kontoret – skriv uppgiften till den själv.`, true);
-        return;
-      }
+      const data = await call('/api/whiteboard/send', 'POST', { agentId: agent.id, text });
+      if (!data.sent) { toast(`${agent.name} har ingen terminal i kontoret – skriv uppgiften till den själv.`, true); return; }
       task.sentAt = Date.now();
       task.column = 'doing';
       workedSinceSend.delete(task.id);
-      await save();
-      render(true);
+      await saveTasks();
+      renderBoard(true);
       toast(`Skickat till ${agent.name}`);
-    } catch {
-      toast('Kunde inte skicka uppgiften.', true);
-    }
+    } catch (err) { toast(err.message, true); }
   }
-
-  /** A sent task whose agent worked and is now waiting moves to "Granskas". */
   function autoAdvance() {
     let changed = false;
     for (const task of tasks) {
@@ -248,49 +471,25 @@ a.back:hover { text-decoration: underline; }
     }
     return changed;
   }
-
-  function el(tag, props, ...children) {
-    const node = document.createElement(tag);
-    if (props) {
-      for (const [k, v] of Object.entries(props)) {
-        if (k === 'class') node.className = v;
-        else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
-        else if (v !== undefined && v !== null && v !== false) node.setAttribute(k, v === true ? '' : v);
-      }
-    }
-    for (const child of children) {
-      if (child === null || child === undefined || child === false) continue;
-      node.append(child.nodeType ? child : document.createTextNode(String(child)));
-    }
-    return node;
-  }
-
   function agentOptions(selectedId, emptyLabel) {
     const options = [el('option', { value: '' }, emptyLabel)];
-    for (const a of agents) {
-      options.push(el('option', { value: String(a.id), selected: a.id === selectedId }, a.name));
-    }
-    if (selectedId !== undefined && !agentById(selectedId)) {
-      options.push(el('option', { value: String(selectedId), selected: true }, `(borta) #${selectedId}`));
-    }
+    for (const a of agents) options.push(el('option', { value: String(a.id), selected: a.id === selectedId }, a.name));
+    if (selectedId !== undefined && !agentById(selectedId)) options.push(el('option', { value: String(selectedId), selected: true }, `(borta) #${selectedId}`));
     return options;
   }
-
   function statusLine(agent) {
     if (!agent) return null;
     const label = agent.status === 'working' ? 'jobbar…' : agent.status === 'waiting' ? 'väntar på dig' : 'ledig';
     return el('div', { class: 'status' }, el('span', { class: `dot ${agent.status}` }), `${agent.name} – ${label}`);
   }
-
   function move(task, delta) {
     const i = COLUMNS.findIndex((c) => c.id === task.column);
     const next = COLUMNS[i + delta];
     if (!next) return;
     task.column = next.id;
-    save();
-    render(true);
+    saveTasks();
+    renderBoard(true);
   }
-
   function card(task) {
     const agent = task.agentId !== undefined ? agentById(task.agentId) : undefined;
     const colIndex = COLUMNS.findIndex((c) => c.id === task.column);
@@ -299,18 +498,13 @@ a.back:hover { text-decoration: underline; }
       onchange: (e) => {
         const v = e.target.value;
         if (v === '') delete task.agentId; else task.agentId = Number(v);
-        save();
-        render(true);
+        saveTasks();
+        renderBoard(true);
       },
     }, ...agentOptions(task.agentId, '– Ingen anställd –'));
-
     const node = el('div', {
-      class: 'card',
-      draggable: 'true',
-      ondragstart: (e) => {
-        e.dataTransfer.setData('text/plain', task.id);
-        node.classList.add('dragging');
-      },
+      class: 'card', draggable: 'true',
+      ondragstart: (e) => { e.dataTransfer.setData('text/plain', task.id); node.classList.add('dragging'); },
       ondragend: () => node.classList.remove('dragging'),
     },
       el('div', { class: 'title' }, task.title),
@@ -331,8 +525,8 @@ a.back:hover { text-decoration: underline; }
             const note = prompt('Anteckning (valfri)', task.note || '');
             task.title = title.trim().slice(0, 500) || task.title;
             if (note && note.trim()) task.note = note.trim().slice(0, 4000); else delete task.note;
-            save();
-            render(true);
+            saveTasks();
+            renderBoard(true);
           },
         }, 'Ändra'),
         el('button', {
@@ -340,18 +534,16 @@ a.back:hover { text-decoration: underline; }
           onclick: () => {
             if (!confirm(`Ta bort "${task.title}"?`)) return;
             tasks = tasks.filter((t) => t !== task);
-            save();
-            render(true);
+            saveTasks();
+            renderBoard(true);
           },
         }, '✕'),
       ),
     );
     return node;
   }
-
   function column(col) {
     const mine = tasks.filter((t) => t.column === col.id);
-    const cards = el('div', { class: 'cards' }, ...(mine.length ? mine.map(card) : [el('div', { class: 'empty' }, 'Dra hit en uppgift')]));
     const node = el('section', {
       class: 'col',
       ondragover: (e) => { e.preventDefault(); node.classList.add('drop'); },
@@ -362,118 +554,202 @@ a.back:hover { text-decoration: underline; }
         const task = tasks.find((t) => t.id === e.dataTransfer.getData('text/plain'));
         if (!task || task.column === col.id) return;
         task.column = col.id;
-        save();
-        render(true);
+        saveTasks();
+        renderBoard(true);
       },
     },
       el('h2', null, col.title, el('span', { class: 'count' }, String(mine.length))),
-      cards,
+      el('div', { class: 'cards' }, ...(mine.length ? mine.map(card) : [el('div', { class: 'empty' }, 'Dra hit en uppgift')])),
     );
     return node;
   }
-
-  function render(force) {
-    const snapshot = JSON.stringify({ tasks, agents });
-    if (!force && snapshot === lastRendered) return;
-    // Don't yank a dropdown or text field out from under the user.
-    const active = document.activeElement;
-    if (!force && active && $board.contains(active) && (active.tagName === 'SELECT' || active.tagName === 'INPUT')) return;
-    lastRendered = snapshot;
-
+  function renderBoard(force) {
+    const key = JSON.stringify({ tasks, agents });
+    if (!force && key === boardKey) return;
+    if (!force && editing($board)) return;
+    boardKey = key;
     $board.replaceChildren(...COLUMNS.map(column));
-
-    const keep = $newAgent.value;
-    $newAgent.replaceChildren(...agentOptions(undefined, 'Ge till… (valfritt)'));
-    $newAgent.value = agents.some((a) => String(a.id) === keep) ? keep : '';
-
-    const working = agents.filter((a) => a.status === 'working').length;
-    const waiting = agents.filter((a) => a.status === 'waiting').length;
-    $summary.textContent = agents.length
-      ? `${agents.length} anställda i kontoret · ${working} jobbar · ${waiting} väntar på dig`
-      : 'Inga anställda i kontoret ännu – starta en AI med + i kontoret.';
+    if (document.activeElement !== $newAgent) {
+      const keep = $newAgent.value;
+      $newAgent.replaceChildren(...agentOptions(undefined, 'Ge till… (valfritt)'));
+      $newAgent.value = agents.some((a) => String(a.id) === keep) ? keep : '';
+    }
   }
-
-  document.getElementById('addForm').addEventListener('submit', (e) => {
+  $('addForm').addEventListener('submit', (e) => {
     e.preventDefault();
-    const $title = document.getElementById('newTitle');
-    const title = $title.value.trim();
+    const title = $('newTitle').value.trim();
     if (!title) return;
     const task = { id: newId(), title: title.slice(0, 500), column: 'todo', createdAt: Date.now() };
     if ($newAgent.value !== '') task.agentId = Number($newAgent.value);
     tasks.push(task);
-    $title.value = '';
-    save();
-    render(true);
+    $('newTitle').value = '';
+    saveTasks();
+    renderBoard(true);
   });
 
-  const $hireDir = document.getElementById('hireDir');
-  const $hireBtn = document.getElementById('hireBtn');
-  const $hireHint = document.getElementById('hireHint');
-  let lastDirs = '';
+  // ── Personal ─────────────────────────────────────────────
+  let peopleKey = '';
+  function renderPeople() {
+    const $people = $('people');
+    if (editing($people)) return;
+    const key = JSON.stringify({ agents, staff: hq.staff });
+    if (key === peopleKey) return;
+    peopleKey = key;
+    const staffByAgent = new Map(hq.staff.filter((m) => m.agentId !== null).map((m) => [m.agentId, m]));
+    const rows = agents.map((a) => {
+      const member = staffByAgent.get(a.id);
+      const current = member ? member.name : a.name.split(' (')[0].split(' · ')[0];
+      const nameInput = el('input', { class: 'nm', maxlength: '40', value: current });
+      return el('div', { class: 'person' },
+        el('span', { class: `dot ${a.status}` }),
+        nameInput,
+        el('button', {
+          type: 'button',
+          onclick: async () => {
+            try { await call('/api/aioffice/rename', 'POST', { agentId: a.id, name: nameInput.value }); toast('Namnet syns nu över huvudet i kontoret'); peopleKey = ''; poll(); }
+            catch (err) { toast(err.message, true); }
+          },
+        }, 'Spara namn'),
+        el('span', { class: 'meta' }, member ? `Chatt-AI · ${member.service} · ${member.model}${member.role ? ' · ' + member.role : ''}` : a.name),
+        member ? el('button', { type: 'button', onclick: () => testStaff(member) }, 'Testa') : null,
+        member ? el('button', { type: 'button', class: 'danger', onclick: () => fireStaff(member) }, 'Säg upp') : null,
+      );
+    });
+    for (const m of hq.staff.filter((s) => s.agentId === null)) {
+      rows.push(el('div', { class: 'person' },
+        el('span', { class: 'dot away' }),
+        el('span', { class: 'name' }, m.name),
+        el('span', { class: 'meta' }, 'inte i kontoret just nu'),
+        el('button', { type: 'button', class: 'primary', onclick: async () => { try { await call(`/api/aioffice/staff/${m.id}/seat`, 'POST', {}); peopleKey = ''; poll(); } catch (err) { toast(err.message, true); } } }, 'Till kontoret'),
+        el('button', { type: 'button', class: 'danger', onclick: () => fireStaff(m) }, 'Säg upp'),
+      ));
+    }
+    $people.replaceChildren(...(rows.length ? rows : [el('div', { class: 'hint' }, 'Ingen anställd ännu.')]));
+  }
+  async function testStaff(m) {
+    toast(`Testar ${m.name}…`);
+    try {
+      const r = await call(`/api/aioffice/staff/${m.id}/test`, 'POST', {});
+      toast(r.ok ? `${m.name}: ${r.reply}` : `${m.name} svarar inte: ${r.error}`, !r.ok);
+    } catch (err) { toast(err.message, true); }
+  }
+  async function fireStaff(m) {
+    if (!confirm(`Säga upp ${m.name}? API-nyckeln raderas från datorn.`)) return;
+    try { await call(`/api/aioffice/staff/${m.id}`, 'DELETE'); toast(`${m.name} är uppsagd`); peopleKey = ''; poll(); }
+    catch (err) { toast(err.message, true); }
+  }
 
+  const $service = $('apiService');
+  let servicesKey = '';
+  function renderServices() {
+    const key = JSON.stringify(hq.services);
+    if (key === servicesKey || document.activeElement === $service) return;
+    servicesKey = key;
+    const keep = $service.value;
+    $service.replaceChildren(
+      ...hq.services.map((s) => el('option', { value: s.id }, s.label)),
+      el('option', { value: 'custom' }, 'Annan (OpenAI-kompatibel)'),
+    );
+    if (keep) $service.value = keep;
+    serviceChanged();
+  }
+  function serviceChanged() {
+    const s = hq.services.find((x) => x.id === $service.value);
+    $('apiModel').placeholder = s ? s.defaultModel : 'modellnamn';
+    $('apiBaseWrap').style.display = $service.value === 'custom' ? '' : 'none';
+    $('apiKeyHint').replaceChildren(...(s ? ['Skaffa nyckel: ', el('a', { href: s.keyUrl, target: '_blank', rel: 'noopener' }, s.keyUrl)] : []));
+  }
+  $service.addEventListener('change', serviceChanged);
+  $('apiHireForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const s = hq.services.find((x) => x.id === $service.value);
+    const body = {
+      name: $('apiName').value.trim(),
+      role: $('apiRole').value.trim(),
+      service: $service.value,
+      model: $('apiModel').value.trim() || (s ? s.defaultModel : ''),
+      apiKey: $('apiKey').value.trim(),
+      baseUrl: $('apiBase').value.trim(),
+    };
+    if (!body.name || !body.apiKey) { toast('Namn och API-nyckel behövs', true); return; }
+    try {
+      const r = await call('/api/aioffice/hire', 'POST', body);
+      $('apiKey').value = '';
+      $('apiName').value = '';
+      $('apiRole').value = '';
+      toast(`${body.name} är anställd! Testar…`);
+      peopleKey = '';
+      await poll();
+      const m = hq.staff.find((x) => x.id === r.id);
+      if (m) testStaff(m);
+    } catch (err) { toast(err.message, true); }
+  });
+
+  const $hireDir = $('hireDir');
+  let dirsKey = '';
   function renderHire() {
     const key = JSON.stringify(directories);
-    if (key !== lastDirs && document.activeElement !== $hireDir) {
-      lastDirs = key;
+    if (key !== dirsKey && document.activeElement !== $hireDir) {
+      dirsKey = key;
       const keep = $hireDir.value;
       $hireDir.replaceChildren(...directories.map((d) => el('option', { value: d.path }, d.name)));
       if (directories.some((d) => d.path === keep)) $hireDir.value = keep;
     }
-    const ready = canHire && directories.length > 0;
-    $hireBtn.disabled = !ready;
+    $('hireBtn').disabled = !(canHire && directories.length > 0);
     $hireDir.disabled = directories.length === 0;
-    $hireHint.textContent = !canHire
-      ? 'Terminalen är avstängd i AI Office.'
-      : directories.length === 0
-        ? 'Lägg först till en projektmapp: + → + Directory i kontoret.'
-        : '';
+    $('hireHint').textContent = !canHire ? 'Terminalen är avstängd i AI Office.'
+      : directories.length === 0 ? 'Lägg först till en projektmapp: + → + Directory i kontoret.' : '';
   }
-
-  document.getElementById('hireForm').addEventListener('submit', async (e) => {
+  $('hireForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const ai = document.getElementById('hireAi').value;
-    const directoryPath = $hireDir.value;
-    if (!directoryPath) return;
-    $hireBtn.disabled = true;
+    const ai = $('hireAi').value;
+    if (!$hireDir.value) return;
+    $('hireBtn').disabled = true;
     try {
-      const res = await fetch(api('/api/office/hire'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ai, directoryPath }),
-      });
-      if (!res.ok) throw new Error();
-      const name = ai === 'freebuff' ? 'Freebuff' : 'Claude';
-      toast(`${name} är anställd! Den syns i kontoret om en stund.`);
-      setTimeout(() => poll(false), 1500);
+      await call('/api/office/hire', 'POST', { ai, directoryPath: $hireDir.value });
+      toast(`${ai === 'freebuff' ? 'Freebuff' : 'Claude'} är anställd! Den syns i kontoret om en stund.`);
+      setTimeout(poll, 1500);
     } catch {
-      toast('Kunde inte anställa – är programmet installerat (t.ex. npm i -g freebuff)?', true);
-    } finally {
-      $hireBtn.disabled = false;
-    }
+      toast('Kunde inte anställa – är programmet installerat?', true);
+    } finally { $('hireBtn').disabled = false; }
   });
 
-  async function poll(first) {
-    try {
-      const data = await load();
-      agents = data.agents || [];
-      directories = data.directories || [];
-      canHire = !!data.canHire;
-      renderHire();
-      // The first load takes the saved board; later polls only refresh the
-      // staff (this page owns the tasks while it is open).
-      if (first) tasks = data.tasks || [];
-      if (autoAdvance()) await save();
-      render(first);
-    } catch (err) {
-      $summary.textContent = err.message || 'Tappade kontakten med AI Office.';
-      $summary.className = 'sub error';
-      return;
-    }
-    $summary.className = 'sub';
+  // ── Render + poll ────────────────────────────────────────
+  function renderAll(force) {
+    renderSettings();
+    if (tab === 'chat') renderLog($('chatLog'), ['chat', 'system'], chatRef);
+    if (tab === 'meet') { renderMeeting(); renderLog($('meetLog'), ['meeting'], meetRef); }
+    if (tab === 'board') renderBoard(force);
+    if (tab === 'staff') { renderPeople(); renderServices(); renderHire(); }
+    const working = agents.filter((a) => a.status === 'working').length;
+    const waiting = agents.filter((a) => a.status === 'waiting').length;
+    $('summary').textContent = agents.length
+      ? `${agents.length} anställda · ${working} jobbar · ${waiting} väntar på dig`
+      : 'Inga anställda ännu – anställ under Personal.';
+    $('busy').textContent = hq.busy
+      ? (hq.busy.kind === 'meeting' ? `Möte pågår (${hq.busy.calls} anrop)` : `AI:erna pratar (${hq.busy.calls} anrop)`)
+      : '';
   }
 
-  poll(true);
-  setInterval(() => poll(false), POLL_MS);
+  let first = true;
+  async function poll() {
+    try {
+      const [board, office] = await Promise.all([call('/api/whiteboard'), call('/api/aioffice')]);
+      agents = board.agents || [];
+      directories = board.directories || [];
+      canHire = !!board.canHire;
+      if (first) tasks = board.tasks || [];
+      hq = office;
+      if (autoAdvance()) await saveTasks();
+      if (first) { first = false; showTab(tab); } else renderAll(false);
+      $('summary').classList.remove('error');
+    } catch (err) {
+      $('summary').textContent = err.message || 'Tappade kontakten med AI Office.';
+      $('summary').classList.add('error');
+    }
+  }
+  poll();
+  setInterval(poll, 2000);
 })();
 </script>
 </body>
