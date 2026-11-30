@@ -145,6 +145,7 @@ export function relaunchCoders(deps: Deps): number {
     } else {
       agentId = launchCliAgent({ store, runtime, ptyManager }, coder.ai, {
         directoryPath: coder.directoryPath,
+        skipPermissions: deps.bypassPermissions,
         palette: coder.palette,
       });
     }
@@ -198,7 +199,7 @@ export function hireCoder(
           { store, runtime, ptyManager, provider: deps.claudeProvider },
           { directoryPath, bypassPermissions: deps.bypassPermissions, model: CLAUDE_PRO_MODEL },
         )
-      : launchCliAgent({ store, runtime, ptyManager }, ai, { directoryPath });
+      : launchCliAgent({ store, runtime, ptyManager }, ai, { directoryPath, skipPermissions: deps.bypassPermissions });
   if (agentId === null) return null;
   const agent = store.get(agentId);
   if (agent && name) {

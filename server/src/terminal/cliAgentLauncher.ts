@@ -10,6 +10,7 @@
 
 import * as crypto from 'crypto';
 
+import type { HookProvider } from '../../core/src/provider.js';
 import type { AgentRuntime } from '../agentRuntime.js';
 import { createAgentState } from '../agentState.js';
 import type { AgentStateStore } from '../agentStateStore.js';
@@ -27,11 +28,16 @@ import { windowsShellWrap } from './standaloneAgentLauncher.js';
 import type { TerminalSession, TerminalSessions } from './terminalSessions.js';
 
 /** CLIs this launcher knows: the command a user would type. */
-export const TERMINAL_CLIS = {
+export const TERMINAL_CLIS: Record<
+  'freebuff' | 'fcc' | 'copilot',
+  { command: string; provider: HookProvider; skipPermissionsArgs?: string[] }
+> = {
   freebuff: { command: 'freebuff', provider: freebuffProvider },
   fcc: { command: 'fcc-claude', provider: fccProvider },
-  copilot: { command: 'copilot', provider: copilotProvider },
-} as const;
+  // Copilot asks before every tool (create a file, run a command); with the
+  // office's Skip Permissions on it runs them as Claude does.
+  copilot: { command: 'copilot', provider: copilotProvider, skipPermissionsArgs: ['--allow-all-tools'] },
+};
 export type TerminalCli = keyof typeof TERMINAL_CLIS;
 
 /** Output sampling window. */
@@ -56,14 +62,14 @@ export function isTerminalCli(value: unknown): value is TerminalCli {
 export function launchCliAgent(
   deps: CliLaunchDeps,
   cli: TerminalCli,
-  options: { directoryPath?: string; palette?: number } = {},
+  options: { directoryPath?: string; palette?: number; skipPermissions?: boolean } = {},
 ): number | null {
   const { store, runtime, ptyManager } = deps;
   if (!ptyManager.isAvailable()) {
     console.error(`[Pixel Agents] Terminal: cannot launch -- ${ptyManager.unavailableReason()}`);
     return null;
   }
-  const { command, provider } = TERMINAL_CLIS[cli];
+  const { command, provider, skipPermissionsArgs } = TERMINAL_CLIS[cli];
   const cwd = options.directoryPath ?? process.cwd();
   const sessionId = `${provider.id}-${crypto.randomUUID()}`;
   const id = store.nextAgentId.current++;
@@ -83,7 +89,7 @@ export function launchCliAgent(
   assignPaletteIfNeeded(agent, store, { picked: options.palette, directory });
 
   // Windows: through cmd.exe /k (npm .cmd shims; errors stay readable).
-  const shell = windowsShellWrap(command, []);
+  const shell = windowsShellWrap(command, options.skipPermissions ? (skipPermissionsArgs ?? []) : []);
   let session;
   try {
     session = ptyManager.create({

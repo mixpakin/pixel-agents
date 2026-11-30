@@ -199,7 +199,7 @@ body.embed .msg { max-width: 92%; }
       <select id="pcProject" aria-label="Projekt"></select>
       <span class="hint" id="pcBusy"></span>
     </div>
-    <div class="hint" id="pcTeam">Med i chatten (svarar när du skriver utan @):</div>
+    <div class="hint" id="pcTeam">Med i projektet – chatt-AI:er svarar när du skriver; kodare jobbar via <b>Autopilot</b>, <b>Fråga alla kodare</b> eller <b>@Namn</b>:</div>
     <div class="checks" id="pcMembers"></div>
     <div class="log" id="pcLog"></div>
     <form class="row" id="pcForm" autocomplete="off">
@@ -228,7 +228,7 @@ body.embed .msg { max-width: 92%; }
       <label>Kodar-rundor <input type="number" min="1" max="5" data-setting="coderRounds"></label>
     </div>
     <div class="hint">1 runda = chatt-AI:erna svarar dig en gång; fler rundor = de pratar med varandra. <b>Fråga alla kodare</b>: Claude, Copilot, Freebuff m.fl. skriver var sitt svar i en fil i projektmappen (ai-diskussion), läser sedan varandras svar och svarar igen – så många kodar-rundor du valt. Hela diskussionen samlas i ai-diskussion/DISKUSSION.md.</div>
-    <div class="hint">Här syns allt som händer i projektet: dina meddelanden, chatt-AI:ernas svar och kodarnas rapporter när de blir klara. Kryssa i vilka anställda som är med – valet sparas för den här chatten. Chatt-AI:er svarar direkt; kodare (Claude, Copilot, Freebuff) får meddelandet i sin terminal och svarar hit när de är klara. <b>@Namn</b> skickar bara till den.</div>
+    <div class="hint">Här syns allt som händer i projektet: dina meddelanden, chatt-AI:ernas svar och kodarnas rapporter när de blir klara. Kryssa i vilka anställda som är med – valet sparas för den här chatten. Chatt-AI:er svarar direkt. Kodare (Claude, Copilot, Freebuff) får bara riktiga uppgifter – via Autopilot, Fråga alla kodare eller <b>@Namn uppgift</b> – en åt gången; är en upptagen ställs nästa uppgift i kö.</div>
   </div>
 </section>
 
@@ -928,6 +928,7 @@ body.embed .msg { max-width: 92%; }
     if (!job || job.sentAt < (task.sentAt || 0) - 60000) return null;
     const reviewers = hq.staff.filter((m) => m.hasKey && m.agentId !== null);
     const parts = [];
+    if (job.status === 'queued') parts.push(el('div', { class: 'lbl' }, 'I kö – väntar på att kodaren blir ledig'));
     if (job.status === 'running') parts.push(el('div', { class: 'lbl' }, job.sawWorking ? 'Jobbar…' : 'Skickad – väntar på att kodaren börjar'));
     if (job.status === 'undone') parts.push(el('div', { class: 'lbl' }, '↩ Ändringarna är ångrade'));
     if (job.summary) parts.push(el('div', { class: 'lbl' }, 'Kodaren säger'), el('div', { class: 'said' }, job.summary));

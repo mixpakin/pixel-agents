@@ -57,6 +57,8 @@ export interface AutopilotDeps {
   review: (job: Job, staffId: string) => Promise<{ text?: string; error?: string }>;
   /** The coder (or a new one of the same AI) working in the project's own folder. */
   place: (project: string, coder: Crew) => Promise<Crew>;
+  /** The project chat's recent lines, so a plan knows what was decided there. */
+  history: (project: string) => string;
 }
 
 const FILE = 'ai-office-autopilot.json';
@@ -162,10 +164,16 @@ export class Autopilot {
         'Svara ENDAST med JSON: {"brief":"teknik, stil och regler i några rader","parts":[{"title":"kort","detail":"vad som ska göras, konkret","files":["index.html"]}]}',
       [
         `Mål: ${state.goal}`,
+        (() => {
+          const h = this.deps.history(project);
+          return h ? `Det som sagts i projektchatten (beslut gäller):\n${h}` : '';
+        })(),
         brief ? `Nuvarande projektbrief:\n${brief.slice(0, 3000)}` : 'Ingen projektbrief än.',
         listing ? `Filer i projektmappen nu: ${listing}` : 'Projektmappen är tom.',
         `Kodare som ska bygga: ${coders.map((c) => c.name).join(', ')}.`,
-      ].join('\n\n'),
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
     );
     if (this.states[project] !== state || state.status !== 'planning') return { ok: true };
     const plan = answer.text ? parsePlan(answer.text) : { brief: '', parts: [] };
@@ -299,34 +307,74 @@ export class Autopilot {
       this.save();
       return true;
     }
+    const { chatAis, coders } = this.deps.team(state.project);
+    // Nothing changed in the folder: the coder delivered nothing (the task may
+    // never have reached it). No review to spend — try another coder.
+    if (job.empty) {
+      if (part.fixes < AUTOPILOT_MAX_FIXES) {
+        part.fixes++;
+        const other =
+          coders.find((c) => c.name !== part.coder && /claude/i.test(c.name)) ??
+          coders.find((c) => c.name !== part.coder) ??
+          coders[0];
+        this.deps.note(
+          state.project,
+          'System',
+          `Del ${part.id}: ${part.coder} ändrade inga filer. ${other && other.name !== part.coder ? `${other.name} tar över.` : 'Den får ett nytt försök.'}`,
+        );
+        if (other) {
+          part.coder = other.name;
+          part.status = 'todo';
+          this.save();
+          await this.dispatch(state);
+          return true;
+        }
+      }
+      part.status = 'failed';
+      part.verdict = 'Inga filer levererades';
+      this.deps.note(state.project, 'System', `Del ${part.id} levererade inga filer efter ${part.fixes + 1} försök – titta på den själv.`);
+      this.save();
+      await this.dispatch(state);
+      return true;
+    }
     part.status = 'review';
     this.save();
-    const { chatAis, coders } = this.deps.team(state.project);
-    const reviewer = chatAis.length ? chatAis[this.reviewerTurn++ % chatAis.length] : undefined;
-    let approved = true;
+    // A reviewer that is busy (two parts done at once) or fails hands over to
+    // the next chat AI; a part is never passed unreviewed.
     let reviewText = '';
-    if (reviewer) {
-      const r = await this.deps.review(job, reviewer.id);
-      reviewText = r.text ?? '';
-      approved = !r.text || !/Bedömning:\s*Fixa/i.test(r.text);
-      this.deps.note(
-        state.project,
-        reviewer.name,
-        r.text ? `Granskning av del ${part.id} "${part.title}":\n${r.text}` : `Kunde inte granska del ${part.id} (${r.error ?? 'inget svar'}) – den räknas som klar.`,
-      );
+    let reviewer: { id: string; name: string } | undefined;
+    for (let round = 0; round < 3 && !reviewText; round++) {
+      if (round > 0) await new Promise((r) => setTimeout(r, 20_000));
+      for (let k = 0; k < chatAis.length && !reviewText; k++) {
+        const who = chatAis[(this.reviewerTurn + k) % chatAis.length];
+        const r = await this.deps.review(job, who.id);
+        if (r.text) {
+          reviewText = r.text;
+          reviewer = who;
+        }
+      }
     }
-    if (approved) {
-      part.status = 'done';
-      part.verdict = 'Godkänd';
-    } else if (part.fixes < AUTOPILOT_MAX_FIXES && state.status === 'building') {
-      part.fixes++;
-      const coder = coders.find((c) => c.name === part.coder) ?? coders[0];
-      if (coder) await this.sendPart(state, part, coder, reviewText);
-      else part.status = 'failed';
-    } else {
+    this.reviewerTurn++;
+    if (!reviewer) {
       part.status = 'failed';
-      part.verdict = 'Underkänd efter rättningar – titta på den själv';
-      this.deps.note(state.project, 'System', `Del ${part.id} blev inte godkänd efter ${AUTOPILOT_MAX_FIXES} rättningar. Autopiloten går vidare; titta på den själv (Ångra finns på Tavlan).`);
+      part.verdict = 'Kunde inte granskas';
+      this.deps.note(state.project, 'System', `Ingen chatt-AI kunde granska del ${part.id} just nu – den räknas inte som klar. Granska den på Tavlan.`);
+    } else {
+      this.deps.note(state.project, reviewer.name, `Granskning av del ${part.id} "${part.title}":\n${reviewText}`);
+      const approved = !/Bedömning:\s*\**\s*Fixa/i.test(reviewText);
+      if (approved) {
+        part.status = 'done';
+        part.verdict = 'Godkänd';
+      } else if (part.fixes < AUTOPILOT_MAX_FIXES && state.status === 'building') {
+        part.fixes++;
+        const coder = coders.find((c) => c.name === part.coder) ?? coders[0];
+        if (coder) await this.sendPart(state, part, coder, reviewText);
+        else part.status = 'failed';
+      } else {
+        part.status = 'failed';
+        part.verdict = 'Underkänd efter rättningar – titta på den själv';
+        this.deps.note(state.project, 'System', `Del ${part.id} blev inte godkänd efter ${AUTOPILOT_MAX_FIXES} rättningar. Autopiloten går vidare; titta på den själv (Ångra finns på Tavlan).`);
+      }
     }
     this.save();
     await this.dispatch(state);

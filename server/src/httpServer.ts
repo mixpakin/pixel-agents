@@ -417,7 +417,11 @@ function registerWhiteboardRoutes(
         { directoryPath: known.path, bypassPermissions: bypass === true, model: CLAUDE_PRO_MODEL },
       );
     } else if (isTerminalCli(ai)) {
-      agentId = launchCliAgent({ store, runtime, ptyManager }, ai, { directoryPath: known.path });
+      const bypass = store.getAdapter()?.getSetting<boolean>('pixel-agents.bypassPermissions', false);
+      agentId = launchCliAgent({ store, runtime, ptyManager }, ai, {
+        directoryPath: known.path,
+        skipPermissions: bypass === true,
+      });
     } else {
       reply.code(400).send({ error: 'unknown ai' });
       return;

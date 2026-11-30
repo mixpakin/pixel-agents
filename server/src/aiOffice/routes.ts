@@ -60,7 +60,17 @@ export function registerAiOfficeRoutes(
    * started there (named "<Namn>-<projekt>"). A coder only reliably writes in
    * the folder its terminal runs in — Freebuff wrote Snake into Farm.
    */
-  const placeCoder = async (
+  const placing = new Map<string, Promise<{ agentId: number; name: string }>>();
+  const placeCoder = (project: string, coder: { agentId: number; name: string }) => {
+    // Two parts at once must not start two copies of the same AI in one folder.
+    const key = `${coderOf(coder.agentId)?.ai ?? coder.agentId}|${path.resolve(project).toLowerCase()}`;
+    const running = placing.get(key);
+    if (running) return running;
+    const p = placeCoderNow(project, coder).finally(() => placing.delete(key));
+    placing.set(key, p);
+    return p;
+  };
+  const placeCoderNow = async (
     project: string,
     coder: { agentId: number; name: string },
   ): Promise<{ agentId: number; name: string }> => {
@@ -71,7 +81,7 @@ export function registerAiOfficeRoutes(
     if (existing !== undefined) return { agentId: existing, name: store.get(existing)?.agentName ?? coder.name };
     if (!ptyManager || !deps.claudeProvider) return coder;
     const projectName = listDirectories([]).find((d) => d.path === project)?.name ?? path.basename(project);
-    const name = `${coder.name.split('-')[0]}-${projectName}`.slice(0, 40);
+    const name = `${coder.name.split(/-| · /)[0].trim()}-${projectName}`.slice(0, 40);
     const id = hireCoder(
       { store, runtime, ptyManager, claudeProvider: deps.claudeProvider, bypassPermissions: deps.bypassPermissions?.() ?? false },
       saved.ai,
@@ -108,16 +118,23 @@ export function registerAiOfficeRoutes(
     ask: (staffId, system, user) => chat.ask(staffId, system, user),
     review: (job, staffId) => reviewJob(job, staffId),
     place: (project, coder) => placeCoder(project, coder),
+    history: (project) =>
+      chat
+        .projectLog(project, 40)
+        .filter((e) => e.from !== 'System')
+        .slice(-16)
+        .map((e) => `${e.from}: ${e.text.replace(/\s+/g, ' ').slice(0, 500)}`)
+        .join('\n'),
     team: (project) => {
-      const crew = officeCrew();
-      const chosen = new Set(projectMembers(project, crew.map((c) => c.name)).map((n) => n.toLowerCase()));
+      const crew = officeCrew(project);
+      const chosen = chosenNames(project, crew);
       const ready = new Set(chat.participants().map((m) => m.id));
       const chatCrew = crew.filter((c) => c.member && ready.has(c.member.id));
-      const pickedChat = chatCrew.filter((c) => chosen.has(c.name.toLowerCase()));
+      const pickedChat = chatCrew.filter((c) => isChosen(c, chosen));
       return {
         chatAis: (pickedChat.length ? pickedChat : chatCrew).map((c) => ({ id: c.member!.id, name: c.name })),
         coders: crew
-          .filter((c) => c.kind === 'coder' && c.canSend && chosen.has(c.name.toLowerCase()))
+          .filter((c) => c.kind === 'coder' && c.canSend && isChosen(c, chosen))
           .map((c) => ({ agentId: c.agentId, name: c.name })),
       };
     },
@@ -272,26 +289,57 @@ export function registerAiOfficeRoutes(
   });
 
   /** Everyone in the office the project chat can address: chat AIs and coders. */
-  const officeCrew = () => {
+  /**
+   * Everyone a project's chat can address: its chat AIs, and one coder per AI
+   * (Claude, Freebuff, Copilot …) — the one working in the project's folder
+   * when there is one, else the AI's first coder (placeCoder starts one there
+   * when it gets work). Other projects' copies ("Freebuff-Snake-test") stay out.
+   * `aliases`: every office name of that AI, so a choice saved as "Freebuff"
+   * still means the project's own copy.
+   */
+  const officeCrew = (project?: string) => {
     const staffByAgent = new Map(
       loadStaff().flatMap((m) => {
         const id = roster.agentIdOf(m.id);
         return id === undefined ? [] : [[id, m] as const];
       }),
     );
-    return whiteboardAgents(store, ptyManager)
+    const all = whiteboardAgents(store, ptyManager)
       .filter((a) => staffByAgent.has(a.id) || a.canSend)
       .map((a) => {
         const member = staffByAgent.get(a.id);
+        const saved = member ? undefined : coderOf(a.id);
         return {
           agentId: a.id,
           name: member?.name ?? a.agentName ?? a.name,
           kind: member ? ('chat' as const) : ('coder' as const),
           member,
           canSend: a.canSend,
+          ai: member ? `chat:${member.id}` : (saved?.ai ?? store.get(a.id)?.providerId ?? `agent:${a.id}`),
+          dir: saved?.directoryPath,
+          aliases: [] as string[],
         };
       });
+    const byAi = new Map<string, typeof all>();
+    for (const c of all) byAi.set(c.ai, [...(byAi.get(c.ai) ?? []), c]);
+    const inProject = (c: (typeof all)[number]) =>
+      !!project && !!c.dir && path.resolve(c.dir).toLowerCase() === path.resolve(project).toLowerCase();
+    const out: typeof all = [];
+    for (const group of byAi.values()) {
+      const aliases = group.map((c) => c.name);
+      if (!project || group[0].kind === 'chat') {
+        for (const c of group) out.push({ ...c, aliases });
+        continue;
+      }
+      const pick = group.find(inProject) ?? group.find((c) => !c.dir || !/-/.test(c.name)) ?? group[0];
+      out.push({ ...pick, aliases });
+    }
+    return out;
   };
+  const isChosen = (c: { aliases: string[]; name: string }, chosen: Set<string>) =>
+    [c.name, ...c.aliases].some((n) => chosen.has(n.toLowerCase()));
+  const chosenNames = (project: string, crew: Array<{ aliases: string[]; name: string }>) =>
+    new Set(projectMembers(project, crew.flatMap((c) => [c.name, ...c.aliases])).map((n) => n.toLowerCase()));
 
   app.get<{ Querystring: { project?: string } }>('/api/aioffice/project/members', async (request, reply) => {
     if (!privileged(request, reply)) return;
@@ -300,10 +348,10 @@ export function registerAiOfficeRoutes(
       reply.code(404).send({ error: 'okänt projekt' });
       return;
     }
-    const crew = officeCrew();
-    const chosen = new Set(projectMembers(dir, crew.map((c) => c.name)).map((n) => n.toLowerCase()));
+    const crew = officeCrew(dir);
+    const chosen = chosenNames(dir, crew);
     reply.send({
-      crew: crew.map((c) => ({ name: c.name, kind: c.kind, chosen: chosen.has(c.name.toLowerCase()) })),
+      crew: crew.map((c) => ({ name: c.name, kind: c.kind, chosen: isChosen(c, chosen) })),
     });
   });
 
@@ -329,19 +377,32 @@ export function registerAiOfficeRoutes(
       return;
     }
     const projectName = listDirectories([]).find((d) => d.path === dir)?.name ?? path.basename(dir);
-    const crew = officeCrew();
-    // "@Namn ..." picks who answers; without @, the chat's chosen members do.
+    const crew = officeCrew(dir);
+    // "@Namn ..." picks who answers. Without @, the chat AIs chosen for the chat
+    // answer; coders only get what is @-addressed to them — a chat line like
+    // "välj åt mig" typed into a coder's terminal is no task (Copilot asked
+    // back, Freebuff did nothing).
     const mentions = [...text.matchAll(/@([\p{L}\p{N}_-]+)/gu)].map((m) => m[1].toLowerCase());
-    const named = (name: string) => mentions.some((m) => name.toLowerCase().startsWith(m));
-    const chosen = new Set(projectMembers(dir, crew.map((c) => c.name)).map((n) => n.toLowerCase()));
-    const targets = mentions.length ? crew.filter((c) => named(c.name)) : crew.filter((c) => chosen.has(c.name.toLowerCase()));
+    const named = (c: { name: string; aliases: string[] }) =>
+      mentions.some((m) => [c.name, ...c.aliases].some((n) => n.toLowerCase().startsWith(m)));
+    const chosen = chosenNames(dir, crew);
+    const targets = mentions.length
+      ? crew.filter(named)
+      : crew.filter((c) => c.kind === 'chat' && isChosen(c, chosen));
     const chatIds = new Set(chat.participants().map((m) => m.id));
     const answerers = targets.flatMap((c) => (c.member && chatIds.has(c.member.id) ? [c.member] : []));
     const toCoders = targets.filter((c) => c.kind === 'coder');
+    if (!mentions.length && crew.some((c) => c.kind === 'coder' && isChosen(c, chosen))) {
+      // (said once per message so the VD knows why the coders stay quiet)
+      chat.projectNote(dir, 'System', 'Kodarna får bara det som skickas till dem med @Namn (eller via Autopilot / Fråga alla kodare).');
+    }
     const result = chat.projectSay(dir, projectName, text, answerers, readBrief(dir));
     const clean = text.replace(/@([\p{L}\p{N}_-]+)\s*:?/gu, '').trim() || text;
+    const reached = new Set<number>();
     for (const asked of toCoders) {
       const coder = { ...asked, ...(await placeCoder(dir, asked)) };
+      if (reached.has(coder.agentId)) continue; // two names for the same terminal
+      reached.add(coder.agentId);
       const sent = await jobs.send({
         taskId: `pc-${Date.now().toString(36)}-${coder.agentId}`,
         agentId: coder.agentId,
@@ -353,7 +414,7 @@ export function registerAiOfficeRoutes(
         dir,
         'System',
         sent.sent
-          ? `Skickat till ${coder.name}s terminal – svaret kommer hit när den är klar.${sent.gitNote ? ` (${sent.gitNote})` : ''}`
+          ? `${sent.queued ? `${coder.name} är upptagen – uppgiften står i kö och skickas när den är klar.` : `Skickat till ${coder.name}s terminal – svaret kommer hit när den är klar.`}${sent.gitNote ? ` (${sent.gitNote})` : ''}`
           : `${coder.name} kunde inte ta emot (ingen terminal).`,
       );
     }
@@ -380,11 +441,14 @@ export function registerAiOfficeRoutes(
       return;
     }
     // The coders chosen for the project's chat (all of them when none is chosen).
-    const crew = officeCrew().filter((c) => c.kind === 'coder');
-    const chosen = new Set(projectMembers(dir, crew.map((c) => c.name)).map((n) => n.toLowerCase()));
-    const picked = crew.filter((c) => chosen.has(c.name.toLowerCase()));
+    const crew = officeCrew(dir).filter((c) => c.kind === 'coder');
+    const chosen = chosenNames(dir, crew);
+    const picked = crew.filter((c) => isChosen(c, chosen));
     const coders: Array<{ agentId: number; name: string }> = [];
-    for (const c of picked.length ? picked : crew) coders.push(await placeCoder(dir, { agentId: c.agentId, name: c.name }));
+    for (const c of picked.length ? picked : crew) {
+      const placed = await placeCoder(dir, { agentId: c.agentId, name: c.name });
+      if (!coders.some((x) => x.agentId === placed.agentId)) coders.push(placed);
+    }
     chat.projectNote(dir, 'VD', `Fråga till alla kodare: ${text}`);
     const result = await discussions.start(dir, text, coders, chat.settings.coderRounds);
     if (!result.ok) chat.projectNote(dir, 'System', `Kunde inte starta: ${result.error}`);

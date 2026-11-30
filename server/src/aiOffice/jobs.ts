@@ -37,7 +37,12 @@ export interface Job {
   title: string;
   project?: string;
   sentAt: number;
-  status: 'running' | 'done' | 'undone';
+  /** queued: waits until its coder is free (one task at a time per terminal). */
+  status: 'queued' | 'running' | 'done' | 'undone';
+  /** The prompt typed into the terminal (kept while queued; cut from its screen in the report). */
+  prompt?: string;
+  /** No file changed: the coder delivered nothing (it may never have got the task). */
+  empty?: boolean;
   /** Commit before the coder started. */
   snapshot?: string;
   /** Commit after it stopped. */
@@ -58,14 +63,40 @@ export interface Job {
 const FILE = 'ai-office-jobs.json';
 const MAX_JOBS = 300;
 const TICK_MS = 2000;
+/** A running job whose coder never started is given up after this. */
+const NEVER_STARTED_MS = 120_000;
 const SUMMARY_CHARS = 1500;
 const DIFF_CHARS = 20000;
 export const BRIEF_FILE = 'PROJEKT.md';
 
 const GITIGNORE = ['node_modules/', '.godot/', '.import/', '*.log', ''].join('\n');
 
-/** Run git in a folder; stdout, or throws with git's message. */
-function git(cwd: string, args: string[]): Promise<string> {
+/** Run git in a folder; stdout, or throws with git's message. A coder's own
+ *  git (Copilot runs `git status`) can hold the repo's lock for a moment:
+ *  a lock error is tried again a few times before it counts. */
+async function git(cwd: string, args: string[]): Promise<string> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await gitOnce(cwd, args);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (attempt >= 5 || !/index\.lock|cannot lock ref|unable to create .*\.lock/i.test(msg)) throw err;
+      await new Promise((r) => setTimeout(r, 1000 + attempt * 1000));
+    }
+  }
+}
+
+/** One repo, one office git operation at a time (snapshots and undo interleaved broke the lock). */
+const repoQueues = new Map<string, Promise<unknown>>();
+export function withRepo<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+  const key = path.resolve(dir).toLowerCase();
+  const prev = repoQueues.get(key) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(fn);
+  repoQueues.set(key, next.catch(() => undefined));
+  return next;
+}
+
+function gitOnce(cwd: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       'git',
@@ -80,7 +111,11 @@ function git(cwd: string, args: string[]): Promise<string> {
 }
 
 /** Save the folder's whole state as a commit (a repo is made on first use). */
-export async function snapshot(dir: string, message: string): Promise<string> {
+export function snapshot(dir: string, message: string): Promise<string> {
+  return withRepo(dir, () => snapshotNow(dir, message));
+}
+
+async function snapshotNow(dir: string, message: string): Promise<string> {
   if (!fs.existsSync(path.join(dir, '.git'))) {
     await git(dir, ['init', '-q']);
     const ignore = path.join(dir, '.gitignore');
@@ -214,55 +249,108 @@ export class JobTracker {
     text: string;
     project?: string;
     discussion?: boolean;
-  }): Promise<{ sent: boolean; snapshot?: string; gitNote?: string }> {
+  }): Promise<{ sent: boolean; queued?: boolean; snapshot?: string; gitNote?: string }> {
     const session = this.ptyManager?.get(input.agentId);
     if (!session || session.hasExited) return { sent: false };
     const dir = knownProject(input.project);
-    let snap: string | undefined;
-    let gitNote: string | undefined;
-    if (dir && input.discussion) {
-      // Answers only: nothing to undo.
-    } else if (dir) {
-      try {
-        snap = await snapshot(dir, `Före: ${input.title}`);
-      } catch (err) {
-        gitNote = `Ingen ångra-punkt (git: ${err instanceof Error ? err.message : String(err)})`;
-      }
-    } else {
-      gitNote = 'Ingen ångra-punkt: uppgiften hör inte till ett projekt.';
-    }
     // The coder's terminal may sit in another folder: name the project's own.
     const where = dir ? `Projektmapp: ${dir} – skapa och ändra filer bara där. ` : '';
     const brief =
       dir && readBrief(dir).trim() ? `Läs ${path.join(dir, BRIEF_FILE)} först (mål och teknik). ` : '';
     // The task first: CLIs title the conversation after the start of the prompt.
-    const text = `${input.text} — (${where}${brief}När du är klar: skriv en kort sammanfattning av vad du gjorde.)`;
-    const provider = this.store.get(input.agentId)?.providerId;
-    const sent = sendTaskToAgent(this.ptyManager, input.agentId, text, {
-      paste: provider === 'freebuff' || provider === 'copilot',
-    });
-    if (!sent) return { sent: false };
-    this.jobs[input.taskId] = {
+    const prompt = `${input.text} — (${where}${brief}När du är klar: skriv en kort sammanfattning av vad du gjorde.)`;
+    const job: Job = {
       taskId: input.taskId,
       agentId: input.agentId,
       title: input.title.slice(0, 500),
       ...(dir ? { project: dir } : {}),
       sentAt: Date.now(),
-      status: 'running',
-      ...(snap ? { snapshot: snap } : {}),
-      ...(gitNote && !input.discussion ? { gitNote } : {}),
+      status: 'queued',
+      prompt,
       ...(input.discussion ? { discussion: true } : {}),
+      ...(!dir && !input.discussion ? { gitNote: 'Ingen ångra-punkt: uppgiften hör inte till ett projekt.' } : {}),
     };
+    this.jobs[input.taskId] = job;
+    // One task at a time per terminal: a second one typed into a busy TUI
+    // landed in its input box behind the first and was never submitted.
+    if (this.busyAgent(input.agentId, input.taskId)) {
+      this.save();
+      return { sent: true, queued: true };
+    }
+    await this.deliver(job);
+    return { sent: true, ...(job.snapshot ? { snapshot: job.snapshot } : {}), ...(job.gitNote ? { gitNote: job.gitNote } : {}) };
+  }
+
+  /** Another job of this coder is running or waiting before this one. */
+  private busyAgent(agentId: number, exceptTaskId: string): boolean {
+    const mine = this.jobs[exceptTaskId];
+    return Object.values(this.jobs).some(
+      (j) =>
+        j.agentId === agentId &&
+        j.taskId !== exceptTaskId &&
+        (j.status === 'running' || (j.status === 'queued' && (!mine || j.sentAt < mine.sentAt))),
+    ) || !!this.store.get(agentId)?.turnActive;
+  }
+
+  /** Snapshot the project, then type the task into the coder's terminal and make sure it was submitted. */
+  private async deliver(job: Job): Promise<void> {
+    if (job.status !== 'queued') return;
+    job.status = 'running';
+    job.sentAt = Date.now();
     this.save();
-    return { sent: true, ...(snap ? { snapshot: snap } : {}), ...(gitNote ? { gitNote } : {}) };
+    if (job.project && !job.discussion) {
+      try {
+        job.snapshot = await snapshot(job.project, `Före: ${job.title}`);
+      } catch (err) {
+        job.gitNote = `Ingen ångra-punkt (git: ${err instanceof Error ? err.message : String(err)})`;
+      }
+    }
+    const provider = this.store.get(job.agentId)?.providerId;
+    const prompt = job.prompt ?? job.title;
+    const sent = sendTaskToAgent(this.ptyManager, job.agentId, prompt, {
+      paste: provider === 'freebuff' || provider === 'copilot',
+    });
+    this.save();
+    if (!sent) {
+      void this.finish(job, 'Kodarens terminal är stängd – uppgiften kom inte fram.');
+      return;
+    }
+    void this.confirmSubmitted(job, prompt);
+  }
+
+  /**
+   * A TUI busy drawing (an ad, a session starting) can swallow the Enter: the
+   * task then sits in its input box. While the end of our prompt is still in
+   * the screen's last lines (the input box), press Enter again — and only
+   * then, so an Enter never answers a question the coder is asking.
+   */
+  private async confirmSubmitted(job: Job, prompt: string): Promise<void> {
+    const tail = prompt.replace(/\s+/g, '').slice(-24);
+    for (const wait of [2500, 4000, 6000]) {
+      await new Promise((r) => setTimeout(r, wait));
+      if (job.status !== 'running' || job.sawWorking) return;
+      const bottom = (await this.screenLines(job.agentId)).slice(-8).join('').replace(/\s+/g, '');
+      if (!bottom.includes(tail)) return;
+      const session = this.ptyManager?.get(job.agentId);
+      if (!session || session.hasExited) return;
+      session.write('\r');
+    }
   }
 
   private tick(): void {
     for (const job of Object.values(this.jobs)) {
+      if (job.status === 'queued') {
+        if (!this.finishing.has(job.taskId) && !this.busyAgent(job.agentId, job.taskId)) void this.deliver(job);
+        continue;
+      }
       if (job.status !== 'running' || this.finishing.has(job.taskId)) continue;
       const agent = this.store.get(job.agentId);
       if (!agent) {
         void this.finish(job, 'Kodaren lämnade kontoret innan den blev klar.');
+        continue;
+      }
+      if (!job.sawWorking && !agent.turnActive && Date.now() - job.sentAt > NEVER_STARTED_MS) {
+        void this.finish(job, 'Kodaren började aldrig jobba – uppgiften kom troligen inte fram (står den kvar i terminalens skrivruta?).');
         continue;
       }
       if (agent.turnActive) {
@@ -283,14 +371,17 @@ export class JobTracker {
       const agent = this.store.get(job.agentId);
       const said =
         lastAssistantText(agent?.jsonlFile || undefined, job.sentAt) ??
-        (await this.terminalExcerpt(job.agentId));
+        (await this.terminalExcerpt(job.agentId, job.prompt));
       if (said) job.summary = said;
       else if (note) job.summary = note;
       if (job.project && job.snapshot) {
         try {
           job.after = await snapshot(job.project, `Efter: ${job.title}`);
-          const stat = (await git(job.project, ['diff', '--stat', job.snapshot, job.after])).trim();
+          const stat = (
+            await withRepo(job.project, () => git(job.project!, ['diff', '--stat', job.snapshot!, job.after!]))
+          ).trim();
           job.files = stat || 'Inga filer ändrades.';
+          job.empty = !stat;
         } catch (err) {
           job.files = `Kunde inte läsa ändringarna (${err instanceof Error ? err.message : String(err)})`;
         }
@@ -312,9 +403,10 @@ export class JobTracker {
    * What a coder without a transcript (Freebuff, Copilot) shows on its screen
    * now: the screen rendered as text, frames and blank lines dropped.
    */
-  private async terminalExcerpt(agentId: number): Promise<string | undefined> {
+  /** The terminal's screen (and scrollback) as text lines, frames dropped. */
+  private async screenLines(agentId: number): Promise<string[]> {
     const session = this.ptyManager?.get(agentId);
-    if (!session) return undefined;
+    if (!session) return [];
     try {
       const rep = await session.replay();
       const term = new HeadlessTerminal({ cols: rep.cols, rows: rep.rows, scrollback: 300, allowProposedApi: true });
@@ -323,18 +415,39 @@ export class JobTracker {
       const lines: string[] = [];
       for (let i = 0; i < buf.length; i++) {
         const line = (buf.getLine(i)?.translateToString(true) ?? '')
-          .replace(/[│┃║╭╮╰╯┌┐└┘├┤─━═▔▁]+/g, ' ')
+          .replace(/[│┃║╭╮╰╯┌┐└┘├┤─━═▔▁█▍]+/g, ' ')
           .replace(/\s+/g, ' ')
           .trim();
         if (line.length > 1 && /[\p{L}\p{N}]/u.test(line)) lines.push(line);
       }
       term.dispose();
-      const text = lines.slice(-30).join('\n');
-      if (!text) return undefined;
-      return 'Från terminalen:\n' + (text.length > SUMMARY_CHARS ? '…' + text.slice(-SUMMARY_CHARS) : text);
+      return lines;
     } catch {
-      return undefined;
+      return [];
     }
+  }
+
+  /**
+   * What a coder without a transcript (Freebuff, Copilot) shows on its screen
+   * now — without the ads, banners and the prompt we typed ourselves.
+   */
+  private async terminalExcerpt(agentId: number, prompt?: string): Promise<string | undefined> {
+    const lines = (await this.screenLines(agentId)).filter(
+      (l) =>
+        !/Ad \[Report|Refer friends|day streak|May use data|Copy invite|Learn More|Star on GitHub|for history|model to change|Enter a coding task|End session|^Chat:/i.test(
+          l,
+        ),
+    );
+    let text = lines.join('\n');
+    // The prompt wraps across lines on screen: drop it by its words.
+    if (prompt) {
+      const words = prompt.replace(/\s+/g, ' ').trim();
+      const flat = text.replace(/\s+/g, ' ');
+      if (flat.includes(words)) text = flat.split(words).join(' ').trim();
+    }
+    text = text.split('\n').slice(-30).join('\n').trim();
+    if (!text) return undefined;
+    return 'Från terminalen:\n' + (text.length > SUMMARY_CHARS ? '…' + text.slice(-SUMMARY_CHARS) : text);
   }
 
   /** Put the project back as it was before the task. */
@@ -342,8 +455,12 @@ export class JobTracker {
     const job = this.jobs[taskId];
     if (!job?.project || !job.snapshot) return { ok: false, error: 'det finns ingen ångra-punkt för den här uppgiften' };
     try {
-      await git(job.project, ['reset', '--hard', '-q', job.snapshot]);
-      await git(job.project, ['clean', '-fdq']);
+      const dir = job.project;
+      const snap = job.snapshot;
+      await withRepo(dir, async () => {
+        await git(dir, ['reset', '--hard', '-q', snap]);
+        await git(dir, ['clean', '-fdq']);
+      });
       job.status = 'undone';
       this.save();
       return { ok: true };
