@@ -71,6 +71,10 @@ export interface MeetingState {
   topic: string;
   status: 'running' | 'decide' | 'done';
   ideas: MeetingIdea[];
+  /** Who sits in the meeting (staff ids). */
+  team?: string[];
+  /** The log entry the meeting started at. */
+  startId?: number;
 }
 
 const FILE = 'ai-office-chat.json';
@@ -134,8 +138,8 @@ export class AiOfficeChat {
   /** The AIs only see the log from here on (moved by Nollställ). */
   private memoryFrom = 0;
   private nextId = 1;
-  private running: { kind: 'chat' | 'meeting'; calls: number; abort: AbortController } | null =
-    null;
+  /** The group chat and the meeting run side by side, each with its own cap. */
+  private runs: Partial<Record<'chat' | 'meeting', { calls: number; abort: AbortController }>> = {};
   private bubbleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Private chats waiting on an answer, by staff id. */
   private dms = new Map<string, AbortController>();
@@ -150,7 +154,12 @@ export class AiOfficeChat {
   }
 
   get busy(): { kind: string; calls: number } | null {
-    return this.running ? { kind: this.running.kind, calls: this.running.calls } : null;
+    const kind = this.runs.meeting ? 'meeting' : this.runs.chat ? 'chat' : null;
+    return kind ? { kind, calls: this.runs[kind]!.calls } : null;
+  }
+
+  get meetingBusy(): boolean {
+    return !!this.runs.meeting;
   }
 
   // ── Persistence ──────────────────────────────────────────────
@@ -289,8 +298,8 @@ export class AiOfficeChat {
     try {
       const reply = await chatCompletion(target, messages, { signal: run.abort.signal, maxTokens });
       if (run.abort.signal.aborted) return null;
-      this.showSaying(member, reply || '…');
-      return reply || '…';
+      this.showSaying(member, reply);
+      return reply;
     } catch (err) {
       this.quiet(member);
       if (run.abort.signal.aborted) return null;
@@ -305,16 +314,24 @@ export class AiOfficeChat {
   }
 
   private startRun(kind: 'chat' | 'meeting'): { calls: number; abort: AbortController } | null {
-    if (this.running) return null;
-    this.running = { kind, calls: 0, abort: new AbortController() };
-    return this.running;
+    if (this.runs[kind]) return null;
+    const run = { calls: 0, abort: new AbortController() };
+    this.runs[kind] = run;
+    return run;
   }
 
   private endRun(run: { calls: number; abort: AbortController }, stoppedByCap: boolean): void {
     if (stoppedByCap) {
-      this.add('System', `Gränsen på ${this.settings.maxCalls} anrop nåddes – AI:erna pausar. Ändra med /maxanrop.`, 'system');
+      const inMeeting = this.runs.meeting?.abort === run.abort;
+      this.add(
+        'System',
+        `Gränsen på ${this.settings.maxCalls} anrop nåddes – AI:erna pausar. Ändra med /maxanrop.`,
+        inMeeting ? 'meeting' : 'system',
+      );
     }
-    if (this.running && this.running.abort === run.abort) this.running = null;
+    for (const kind of ['chat', 'meeting'] as const) {
+      if (this.runs[kind]?.abort === run.abort) delete this.runs[kind];
+    }
   }
 
   /** Handle a slash command. Returns true when the text was one. */
@@ -462,28 +479,50 @@ export class AiOfficeChat {
     if (staffIds?.length) team = team.filter((m) => staffIds.includes(m.id));
     if (team.length === 0) return { ok: false, error: 'ingen AI med API-nyckel att bjuda in' };
     const run = this.startRun('meeting');
-    if (!run) return { ok: false, error: 'AI:erna är redan upptagna – tryck Nollställ först' };
-    this.meeting = { topic: clean, status: 'running', ideas: [] };
-    this.add('VD', `Möte: ${clean}`, 'meeting');
-    void this.meetingRounds(team, run);
+    if (!run) return { ok: false, error: 'ett möte pågår redan – skriv i mötet eller tryck Nollställ' };
+    const start = this.add('VD', `Möte: ${clean}`, 'meeting');
+    this.meeting = { topic: clean, status: 'running', ideas: [], team: team.map((m) => m.id), startId: start.id };
+    void this.meetingRounds(team, run, this.settings.conferenceRounds);
+    return { ok: true };
+  }
+
+  /**
+   * The VD speaks in the meeting. While it runs, the AIs read it on their
+   * next turn; after it ended, they answer one round and new minutes follow.
+   */
+  meetingSay(text: string): { ok: boolean; error?: string } {
+    const clean = text.trim().slice(0, 4000);
+    if (!clean) return { ok: false, error: 'tomt meddelande' };
+    if (!this.meeting) return { ok: false, error: 'inget möte – starta ett först' };
+    this.add('VD', clean, 'meeting');
+    if (this.runs.meeting) return { ok: true };
+    const ids = this.meeting.team ?? [];
+    const team = this.participants().filter((m) => ids.length === 0 || ids.includes(m.id));
+    if (team.length === 0) return { ok: false, error: 'ingen från mötet kan svara just nu' };
+    const run = this.startRun('meeting');
+    if (!run) return { ok: true };
+    this.meeting = { ...this.meeting, status: 'running', ideas: [] };
+    void this.meetingRounds(team, run, 1);
     return { ok: true };
   }
 
   private async meetingRounds(
     team: ApiStaffMember[],
     run: { calls: number; abort: AbortController },
+    rounds: number,
   ): Promise<void> {
     let capped = false;
     const topic = this.meeting?.topic ?? '';
+    const where = { kind: 'meeting' as const };
     try {
-      for (let round = 0; round < this.settings.conferenceRounds; round++) {
+      for (let round = 0; round < rounds; round++) {
         for (const member of team) {
           if (run.abort.signal.aborted) return;
           if (run.calls >= this.settings.maxCalls) {
             capped = true;
             break;
           }
-          const extra = `Ni sitter i konferensrummet. Mötet gäller: "${topic}". Runda ${round + 1} av ${this.settings.conferenceRounds}. Kom med konkreta förslag, bygg vidare på eller ifrågasätt kollegornas. Högst 4 meningar.`;
+          const extra = `Ni sitter i konferensrummet. Mötet gäller: "${topic}". Runda ${round + 1} av ${rounds}. Kom med konkreta förslag, bygg vidare på eller ifrågasätt kollegornas. Svara på det VD senast sa om VD har sagt något. Högst 4 meningar.`;
           const reply = await this.speak(
             member,
             [
@@ -491,6 +530,8 @@ export class AiOfficeChat {
               { role: 'user', content: `Mötet hittills:\n${this.meetingTranscript()}\n\nDin tur, ${member.name}.` },
             ],
             run,
+            400,
+            where,
           );
           if (reply) this.add(member.name, reply, 'meeting', member.id);
         }
@@ -511,10 +552,11 @@ export class AiOfficeChat {
         // Room for the minutes even when the rounds used the cap.
         { calls: Math.min(run.calls, this.settings.maxCalls - 1), abort: run.abort },
         900,
+        where,
       );
       if (run.abort.signal.aborted || !this.meeting) return;
       const ideas = summary ? parseIdeas(summary, this.settings.ideasMax) : [];
-      this.meeting = { topic, status: 'decide', ideas };
+      this.meeting = { ...this.meeting, topic, status: 'decide', ideas };
       this.add(
         'System',
         ideas.length
@@ -528,9 +570,9 @@ export class AiOfficeChat {
   }
 
   private meetingTranscript(): string {
-    const lastStart = [...this.log].reverse().find((e) => e.kind === 'meeting' && e.from === 'VD');
+    const from = this.meeting?.startId ?? 0;
     return this.log
-      .filter((e) => e.kind === 'meeting' && e.id >= (lastStart?.id ?? 0))
+      .filter((e) => e.kind === 'meeting' && e.id >= Math.max(from, this.memoryFrom) && e.from !== 'System')
       .slice(-CONTEXT_LINES)
       .map((e) => `${e.from}: ${e.text}`)
       .join('\n');
@@ -620,10 +662,10 @@ export class AiOfficeChat {
 
   /** Stop everyone: abort the run, forget the conversation, interrupt terminals. */
   reset(): void {
-    this.running?.abort.abort();
+    for (const run of Object.values(this.runs)) run?.abort.abort();
+    this.runs = {};
     for (const a of this.dms.values()) a.abort();
     this.dms.clear();
-    this.running = null;
     for (const member of loadStaff()) this.quiet(member);
     let interrupted = 0;
     if (this.ptyManager) {

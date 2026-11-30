@@ -59,6 +59,7 @@ export function registerAiOfficeRoutes(
       settings: chat.settings,
       log: chat.log.slice(-LOG_SENT),
       busy: chat.busy,
+      meetingBusy: chat.meetingBusy,
       meeting: chat.meeting,
       projects: listDirectories([]).map((d) => ({ name: d.name, path: d.path })),
       org: loadOrg(),
@@ -220,6 +221,13 @@ export function registerAiOfficeRoutes(
       ? b.staffIds.filter((s): s is string => typeof s === 'string')
       : undefined;
     reply.send(chat.startMeeting(typeof b.topic === 'string' ? b.topic : '', staffIds));
+  });
+
+  app.post('/api/aioffice/meeting/say', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const text = body(request).text;
+    const result = chat.meetingSay(typeof text === 'string' ? text : '');
+    reply.code(result.ok ? 200 : 400).send(result);
   });
 
   app.post('/api/aioffice/meeting/decide', async (request, reply) => {

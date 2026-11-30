@@ -189,6 +189,7 @@ body.embed .msg { max-width: 92%; }
       <h3>Nytt möte</h3>
       <textarea id="meetTopic" rows="2" maxlength="2000" placeholder="Vad ska mötet handla om? T.ex. &quot;Hur ska marknaden i farmingspelet fungera?&quot;"></textarea>
       <div class="checks" id="meetWho"></div>
+      <div class="hint" id="meetCoders"></div>
       <div class="settings">
         <label>Mötesrundor <input type="number" min="1" max="10" data-setting="conferenceRounds"></label>
         <label>Max idéer <input type="number" min="1" max="20" data-setting="ideasMax"></label>
@@ -206,6 +207,10 @@ body.embed .msg { max-width: 92%; }
       </div>
     </div>
     <div class="log" id="meetLog"></div>
+    <form class="row" id="meetForm" autocomplete="off">
+      <input id="meetText" style="flex:1 1 300px" maxlength="4000" placeholder="Säg något i mötet…">
+      <button class="primary" type="submit">Skicka</button>
+    </form>
   </div>
 </section>
 
@@ -429,6 +434,15 @@ body.embed .msg { max-width: 92%; }
     catch (err) { toast(err.message, true); $('chatText').value = text; }
   });
 
+  $('meetForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const text = $('meetText').value.trim();
+    if (!text) return;
+    $('meetText').value = '';
+    try { await call('/api/aioffice/meeting/say', 'POST', { text }); poll(); }
+    catch (err) { toast(err.message, true); $('meetText').value = text; }
+  });
+
   // ── Private chat ─────────────────────────────────────────
   function renderDm() {
     const chatters = hq.staff.filter((m) => m.hasKey && m.agentId !== null);
@@ -478,8 +492,16 @@ body.embed .msg { max-width: 92%; }
         );
       }
     }
-    $('meetStart').disabled = !!hq.busy;
-    $('meetHint').textContent = hq.busy ? 'AI:erna är upptagna…' : '';
+    $('meetStart').disabled = !!hq.meetingBusy;
+    $('meetHint').textContent = hq.meetingBusy ? 'Mötet pågår – skriv i mötet nedan, så läser de det på nästa tur.' : '';
+    const coders = agents.filter((a) => !hq.staff.some((m) => m.agentId === a.id));
+    $('meetCoders').textContent = coders.length
+      ? `${coders.map((a) => a.agentName || a.name).join(', ')} kodar i terminalen och sitter inte i möten – de får jobb från godkända idéer via Tavlan.`
+      : '';
+    $('meetForm').style.display = hq.meeting ? '' : 'none';
+    $('meetText').placeholder = hq.meetingBusy
+      ? 'Säg något – de läser det på nästa tur…'
+      : 'Fortsätt mötet: fråga, ge direktiv, be om fler idéer…';
     const m = hq.meeting;
     if (m && m.status === 'decide' && m.ideas.length) {
       $('decideBox').style.display = '';

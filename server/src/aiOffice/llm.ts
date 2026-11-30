@@ -81,8 +81,15 @@ const LLM_TIMEOUT_MS = 90_000;
 
 /** Reasoning models prepend their thinking: the office shows only the answer. */
 export function stripThinking(text: string): string {
-  return text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  return text
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<think>[\s\S]*$/i, '') // thinking cut off before it closed
+    .trim();
 }
+
+/** Reasoning models spend tokens thinking before they answer: never ask for fewer. */
+const MIN_REPLY_TOKENS = 2048;
+const isGoogle = (baseUrl: string) => /generativelanguage\.googleapis\.com/i.test(baseUrl);
 
 /**
  * The key as typed into the hire form, cleaned of what pasting tends to bring
@@ -158,10 +165,26 @@ export async function chatCompletion(
   }
 }
 
+/** One request; Gemini thinks less when asked (and is asked again without it if it refuses). */
 async function chatCompletionOnce(
   target: LlmTarget,
   messages: ChatMessage[],
-  options: { maxTokens?: number; signal?: AbortSignal } = {},
+  options: { maxTokens?: number; signal?: AbortSignal },
+): Promise<string> {
+  if (!isGoogle(target.baseUrl)) return request(target, messages, options, {});
+  try {
+    return await request(target, messages, options, { reasoning_effort: 'low' });
+  } catch (err) {
+    if ((err as { status?: number }).status !== 400 || !/reasoning/i.test(String(err))) throw err;
+    return request(target, messages, options, {});
+  }
+}
+
+async function request(
+  target: LlmTarget,
+  messages: ChatMessage[],
+  options: { maxTokens?: number; signal?: AbortSignal },
+  extra: Record<string, unknown>,
 ): Promise<string> {
   const apiKey = cleanApiKey(target.apiKey);
   const problem = apiKeyProblem(target.baseUrl, apiKey);
@@ -178,8 +201,9 @@ async function chatCompletionOnce(
     body: JSON.stringify({
       model: normalizeModelId(target.model),
       messages,
-      max_tokens: options.maxTokens ?? 600,
+      max_tokens: Math.max(options.maxTokens ?? 600, MIN_REPLY_TOKENS),
       temperature: 0.8,
+      ...extra,
     }),
     signal,
   });
@@ -193,8 +217,16 @@ async function chatCompletionOnce(
     throw Object.assign(new Error(friendly), { status: res.status });
   }
   const data = JSON.parse(text) as {
-    choices?: Array<{ message?: { content?: string | null } }>;
+    choices?: Array<{ message?: { content?: string | null }; finish_reason?: string }>;
   };
-  const content = data.choices?.[0]?.message?.content ?? '';
-  return stripThinking(content);
+  const choice = data.choices?.[0];
+  const reply = stripThinking(choice?.message?.content ?? '');
+  if (!reply) {
+    throw new Error(
+      choice?.finish_reason === 'length'
+        ? 'tänkte så länge att svaret inte fick plats – försök igen eller byt till en snabbare modell'
+        : 'gav ett tomt svar',
+    );
+  }
+  return reply;
 }
