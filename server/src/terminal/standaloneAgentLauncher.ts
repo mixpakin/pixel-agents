@@ -131,10 +131,11 @@ export function launchStandaloneAgent(
 
   let session;
   try {
+    const shell = windowsShellWrap(launch.command, launch.args);
     session = ptyManager.create({
       agentId: id,
-      command: launch.command,
-      args: launch.args,
+      command: shell.command,
+      args: shell.args,
       cwd,
       // The locale too (terminalEnv), here as well as in the PTY: a PTY host
       // started by an older server spawns with the env it is handed.
@@ -323,4 +324,22 @@ function startJsonlPoll(deps: LaunchStandaloneAgentDeps, id: number, agent: Agen
   }, JSONL_POLL_INTERVAL_MS);
 
   runtime.jsonlPollTimers.set(id, timer);
+}
+
+/**
+ * On Windows, run a bare command name through `cmd.exe /k`. npm installs CLIs
+ * there as `.cmd` shims, which a PTY cannot start by name, and `/k` keeps the
+ * window open after the CLI exits, so an error such as "'claude' is not
+ * recognized" stays readable in the office terminal instead of the agent
+ * vanishing. Elsewhere (or for an absolute path / .exe) the command is as is.
+ */
+export function windowsShellWrap(
+  command: string,
+  args: string[],
+  platform: NodeJS.Platform = process.platform,
+): { command: string; args: string[] } {
+  if (platform !== 'win32' || path.isAbsolute(command) || /\.(exe|com)$/i.test(command)) {
+    return { command, args };
+  }
+  return { command: 'cmd.exe', args: ['/k', command, ...args] };
 }

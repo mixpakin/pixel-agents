@@ -18,6 +18,7 @@ import { directoryNameFor, hostDirectory } from '../hostDirectory.js';
 import { assignPaletteIfNeeded } from '../paletteAssigner.js';
 import { FREEBUFF_WORKING_TOOL, freebuffProvider } from '../providers/terminal/freebuff.js';
 import { inheritedEnv, terminalEnv } from './terminalEnv.js';
+import { windowsShellWrap } from './standaloneAgentLauncher.js';
 import type { TerminalSessions } from './terminalSessions.js';
 
 /** CLIs this launcher knows: the command a user would type. */
@@ -74,15 +75,14 @@ export function launchCliAgent(
   });
   assignPaletteIfNeeded(agent, store, { picked: options.palette, directory });
 
-  // npm installs CLIs on Windows as .cmd shims, which a PTY cannot start by
-  // bare name: go through cmd.exe there.
-  const windows = process.platform === 'win32';
+  // Windows: through cmd.exe /k (npm .cmd shims; errors stay readable).
+  const shell = windowsShellWrap(command, []);
   let session;
   try {
     session = ptyManager.create({
       agentId: id,
-      command: windows ? 'cmd.exe' : command,
-      args: windows ? ['/c', command] : [],
+      command: shell.command,
+      args: shell.args,
       cwd,
       env: terminalEnv(inheritedEnv(provider)),
     });
