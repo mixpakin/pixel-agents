@@ -29,7 +29,7 @@ export interface Color {
   colorize?: boolean;
 }
 
-interface Rect {
+export interface Rect {
   col: number;
   row: number;
   w: number;
@@ -44,7 +44,12 @@ export interface BuildRoom {
   key?: string;
   /** The Area its floor is marked with (project rooms). */
   area?: string;
+  /** An area the VD marked on the map, not a room. */
+  marked?: boolean;
 }
+
+/** Where a change goes: a room (id or name) or an area marked on the map. */
+export type Where = string | Rect;
 
 interface Step {
   at: { col: number; row: number };
@@ -68,7 +73,25 @@ export interface Offer {
   img: string;
   w: number;
   h: number;
+  /** Made by the office's AI (Freebuff's own creations). */
+  custom?: boolean;
 }
+
+/** Custom items Freebuff made: ids start with this, and they live outside the bundled assets. */
+export const CUSTOM_PREFIX = 'EGEN_';
+export const CATEGORY_NAMES: Record<string, string> = {
+  workstations: 'Arbetsplatser',
+  desks: 'Skrivbord och bord',
+  chairs: 'Stolar och soffor',
+  storage: 'Förvaring',
+  electronics: 'Elektronik',
+  decor: 'Dekor och växter',
+  wall: 'På väggen',
+  misc: 'Övrigt',
+  custom: 'Egna saker (ritade av AI)',
+};
+const imgOf = (a: FurnitureAsset) =>
+  a.id.startsWith(CUSTOM_PREFIX) ? `/api/aioffice/build/img/${a.id}` : `/assets/furniture/${a.groupId ?? a.id}/${a.file}`;
 
 interface Def {
   w: number;
@@ -200,10 +223,12 @@ const baseType = (type: string) => type.split(':')[0];
 
 export class Catalog {
   private defs = new Map<string, Def>();
+  private assets = new Map<string, FurnitureAsset>();
   offers: Offer[] = [];
 
   constructor(assets: FurnitureAsset[]) {
     for (const a of assets) {
+      this.assets.set(a.id, a);
       this.defs.set(a.id, {
         w: a.footprintW,
         h: a.footprintH,
@@ -223,13 +248,15 @@ export class Catalog {
     for (const [g, members] of groups) {
       const pick =
         members.find((m) => m.orientation === 'front') ?? members.find((m) => !m.orientation) ?? members[0];
+      const custom = pick.id.startsWith(CUSTOM_PREFIX);
       this.offers.push({
         id: pick.id,
         label: SV[g] ?? SV[pick.id] ?? pick.label ?? pick.name ?? pick.id,
-        category: pick.category,
-        img: `/assets/furniture/${g}/${pick.file}`,
+        category: custom ? 'custom' : (CATEGORY_NAMES[pick.category] ? pick.category : 'misc'),
+        img: imgOf(pick),
         w: pick.footprintW,
         h: pick.footprintH,
+        custom,
       });
     }
     if (this.defs.has('DESK_FRONT') && this.defs.has('PC_FRONT_OFF')) {
@@ -238,7 +265,7 @@ export class Catalog {
         this.offers.unshift({
           id: 'WORKSTATION',
           label: 'Arbetsplats (bord + dator + stol)',
-          category: 'desks',
+          category: 'workstations',
           img: this.offers.find((o) => o.id === 'PC_FRONT_OFF')?.img ?? '',
           w: 3,
           h: 3,
@@ -246,6 +273,12 @@ export class Catalog {
       }
     }
     this.offers.sort((a, b) => (a.id === 'WORKSTATION' ? -1 : b.id === 'WORKSTATION' ? 1 : a.label.localeCompare(b.label, 'sv')));
+  }
+
+  /** How a placed item is drawn on the page's map: its picture and size in tiles. */
+  asset(type: string): { w: number; h: number; img: string } | undefined {
+    const a = this.assets.get(baseType(type));
+    return a ? { w: a.width / 16, h: a.height / 16, img: imgOf(a) } : undefined;
   }
 
   def(type: string): Def | undefined {
@@ -302,6 +335,23 @@ function ensureSize(l: Layout, cols: number, rows: number): void {
   if (cols > l.cols || rows > l.rows) resize(l, Math.min(MAX, Math.max(cols, l.cols)), Math.min(MAX, Math.max(rows, l.rows)));
 }
 
+function ensureSizeFor(l: Layout, rc: Rect): void {
+  ensureSize(l, rc.col + rc.w + 1, rc.row + rc.h + 1);
+}
+
+/** A tile colour as the page's map shows it (the office's own colour maths, roughly). */
+export function colorHex(c: Color | null, fallback: string, wall: boolean): string {
+  if (!c) return fallback;
+  let l = wall ? 0.5 : 0.45;
+  if (c.c) l = 0.5 + (l - 0.5) * ((100 + c.c) / 100);
+  l = Math.max(0, Math.min(1, l + c.b / 200));
+  const s = Math.max(0, Math.min(1, c.s / 100));
+  const k = (n: number) => (n + c.h / 30) % 12;
+  const a = s * Math.min(l, 1 - l);
+  const f = (n: number) => Math.round((l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))) * 255).toString(16).padStart(2, '0');
+  return `#${f(0)}${f(8)}${f(4)}`;
+}
+
 /** The most common value among `values` (ignoring undefined), or undefined. */
 function mostCommon<T>(values: T[]): T | undefined {
   const counts = new Map<string, { v: T; n: number }>();
@@ -345,7 +395,13 @@ export class OfficeBuilder {
     return [...out, ...projects];
   }
 
-  room(id: string, l: Layout | null = readLayout()): BuildRoom | undefined {
+  /** A room by id or name, or the area the VD marked on the map. */
+  room(id: Where, l: Layout | null = readLayout()): BuildRoom | undefined {
+    if (typeof id === 'object') {
+      const rect = { col: Math.max(0, Math.round(id.col)), row: Math.max(0, Math.round(id.row)), w: Math.max(1, Math.round(id.w)), h: Math.max(1, Math.round(id.h)) };
+      if (rect.col + rect.w > MAX || rect.row + rect.h > MAX) return undefined;
+      return { id: 'area', name: 'det markerade området', rect, marked: true };
+    }
     const all = this.rooms(l);
     return all.find((r) => r.id === id) ?? all.find((r) => r.name.toLowerCase() === id.toLowerCase());
   }
@@ -357,11 +413,12 @@ export class OfficeBuilder {
 
   // ── Plans ──
 
-  resize(roomId: string, innerW: number, innerH: number): Plan | { error: string } {
+  resize(roomId: Where, innerW: number, innerH: number): Plan | { error: string } {
     const l0 = readLayout();
     if (!l0) return { error: 'kontoret har ingen layout än' };
     const room = this.room(roomId, l0);
     if (!room) return { error: 'det rummet finns inte' };
+    if (room.marked) return { error: 'ett markerat område byggs om med "Bygg rum här" – storlek gäller rummen' };
     const W = Math.round(innerW) + 2;
     const H = Math.round(innerH) + 1;
     if (innerW < 3 || innerH < 3) return { error: 'ett rum måste vara minst 3 × 3 rutor' };
@@ -498,7 +555,7 @@ export class OfficeBuilder {
     return plan;
   }
 
-  paintWalls(roomId: string, color: Color, colorName: string): Plan | { error: string } {
+  paintWalls(roomId: Where, color: Color, colorName: string): Plan | { error: string } {
     const l = readLayout();
     const room = l && this.room(roomId, l);
     if (!l || !room) return { error: 'det rummet finns inte' };
@@ -511,24 +568,27 @@ export class OfficeBuilder {
     };
   }
 
-  paintFloor(roomId: string, pattern: number | null, color: Color | null, what: string): Plan | { error: string } {
+  paintFloor(roomId: Where, pattern: number | null, color: Color | null, what: string): Plan | { error: string } {
     const l = readLayout();
     const room = l && this.room(roomId, l);
     if (!l || !room) return { error: 'det rummet finns inte' };
-    const cells = this.tilesOf(l, room.rect).filter((t) => isFloor(t.t));
+    ensureSizeFor(l, room.rect);
+    const cells = this.tilesOf(l, room.rect).filter((t) => isFloor(t.t) || (room.marked && t.t === VOID));
     if (!cells.length) return { error: `${room.name} har inget golv` };
     return {
       title: `Golv i ${room.name}: ${what}`,
       reply: `Okej! Nytt golv i ${room.name} (${what.toLowerCase()}) – ${cells.length} rutor.`,
       steps: this.paintSteps(cells, (x, c) => {
-        if (!isFloor(tile(x, c.c, c.r))) return;
+        ensureSizeFor(x, room.rect);
+        const t = tile(x, c.c, c.r);
+        if (!isFloor(t) && !(room.marked && t === VOID)) return;
         const i = idx(x, c.c, c.r);
-        setTile(x, c.c, c.r, pattern ?? x.tiles[i], color ?? x.tileColors?.[i] ?? null, undefined);
+        setTile(x, c.c, c.r, pattern ?? (isFloor(t) ? t : 1), color ?? x.tileColors?.[i] ?? null, undefined);
       }),
     };
   }
 
-  add(roomId: string, offerId: string, count: number): Plan | { error: string } {
+  add(roomId: Where, offerId: string, count: number, color?: Color | null, colorName?: string): Plan | { error: string } {
     const l0 = readLayout();
     const room = l0 && this.room(roomId, l0);
     if (!l0 || !room) return { error: 'det rummet finns inte' };
@@ -541,13 +601,14 @@ export class OfficeBuilder {
       const items = offer.id === 'WORKSTATION' ? this.workstation(l, room.rect) : this.single(l, room.rect, offer.id);
       if (!items) break;
       placed++;
+      if (color) for (const it of items) if (it.type !== 'DESK_FRONT' && it.type !== 'CUSHIONED_BENCH') it.color = color;
       for (const it of items) {
         l.furniture.push(it);
         steps.push({ at: { col: it.col, row: it.row }, ms: 1300, apply: (x) => { if (!x.furniture.some((y) => y.uid === it.uid)) x.furniture.push(it); } });
       }
     }
     if (!placed) return { error: `det finns ingen ledig plats för ${offer.label.toLowerCase()} i ${room.name} – gör rummet större först` };
-    const what = placed > 1 ? `${placed} × ${offer.label.toLowerCase()}` : offer.label.toLowerCase();
+    const what = (placed > 1 ? `${placed} × ${offer.label.toLowerCase()}` : offer.label.toLowerCase()) + (color && colorName ? ` (${colorName.toLowerCase()})` : '');
     return {
       title: `${room.name}: ${what}`,
       reply: `Kommer! Jag hämtar ${what} och ställer i ${room.name}.` + (placed < count ? ` Det fick bara plats med ${placed}.` : ''),
@@ -555,7 +616,7 @@ export class OfficeBuilder {
     };
   }
 
-  remove(roomId: string, word: string): Plan | { error: string } {
+  remove(roomId: Where, word: string): Plan | { error: string } {
     const l = readLayout();
     const room = l && this.room(roomId, l);
     if (!l || !room) return { error: 'det rummet finns inte' };
@@ -573,8 +634,97 @@ export class OfficeBuilder {
     };
   }
 
+  /** Walls round the marked area (a top wall row and the sides) and floor inside. */
+  buildRoomAt(where: Where, wallColor: Color | null, floor: number | null, floorColor: Color | null): Plan | { error: string } {
+    const l0 = readLayout();
+    const room = l0 && this.room(where, l0);
+    if (!l0 || !room) return { error: 'markera först ett område på kartan' };
+    const rc = room.rect;
+    if (rc.w < 3 || rc.h < 3) return { error: 'ett rum måste vara minst 3 × 3 rutor med väggar' };
+    const l = clone(l0);
+    ensureSizeFor(l, rc);
+    const cells: Array<{ c: number; r: number; t: number; color: unknown }> = [];
+    for (let r = rc.row; r < rc.row + rc.h; r++) {
+      const cols: number[] = [];
+      for (let c = rc.col; c < rc.col + rc.w; c++) cols.push(c);
+      if ((r - rc.row) % 2 === 1) cols.reverse();
+      for (const c of cols) {
+        const wall = this.onBorder(rc, c, r);
+        const t = wall ? WALL : (floor ?? (isFloor(tile(l, c, r)) ? tile(l, c, r) : 1));
+        const color = wall ? (wallColor ?? { h: 214, s: 30, b: -100, c: -55 }) : (floorColor ?? (isFloor(tile(l, c, r)) ? l.tileColors?.[idx(l, c, r)] : null) ?? { h: 35, s: 25, b: -10, c: -10 });
+        cells.push({ c, r, t, color });
+      }
+    }
+    // Furniture on the new walls goes.
+    const gone = l.furniture.filter((f) => {
+      const d = this.catalog().def(f.type);
+      if (!d || d.wall) return false;
+      for (let r = d.bg; r < d.h; r++) for (let c = 0; c < d.w; c++) if (inRect(rc, f.col + c, f.row + r) && this.onBorder(rc, f.col + c, f.row + r)) return true;
+      return false;
+    });
+    const steps: Step[] = gone.map((f) => ({ at: { col: f.col, row: f.row }, ms: 700, apply: (x: Layout) => { x.furniture = x.furniture.filter((y) => y.uid !== f.uid); } }));
+    steps.push(...this.paintSteps(cells, (x, c) => {
+      ensureSizeFor(x, rc);
+      const cell = cells.find((y) => y.c === c.c && y.r === c.r)!;
+      setTile(x, c.c, c.r, cell.t, cell.color, null);
+    }).map((s) => ({ ...s, ms: 900 })));
+    return {
+      title: `Nytt rum ${rc.w - 2} × ${rc.h - 1}`,
+      reply: `Okej! Jag bygger ett rum här: väggar runt om och ${rc.w - 2} × ${rc.h - 1} rutor golv.` + (gone.length ? ` ${gone.length} saker står där väggarna ska och åker ut.` : ''),
+      confirm: gone.length ? `${gone.length} saker står där väggarna ska (${gone.map((f) => this.catalog().label(f.type)).join(', ')}). Skriv "ja" så bygger jag ändå.` : undefined,
+      steps,
+    };
+  }
+
+  /** Empty the marked area: tiles to nothing, its things taken out. */
+  clearArea(where: Where): Plan | { error: string } {
+    const l = readLayout();
+    const room = l && this.room(where, l);
+    if (!l || !room || !room.marked) return { error: 'markera först ett område på kartan' };
+    const rc = room.rect;
+    const things = l.furniture.filter((f) => inRect(rc, f.col, f.row));
+    const cells = this.tilesOf(l, rc).filter((t) => t.t !== VOID);
+    if (!things.length && !cells.length) return { error: 'området är redan tomt' };
+    const steps: Step[] = things.map((f) => ({ at: { col: f.col, row: f.row }, ms: 700, apply: (x: Layout) => { x.furniture = x.furniture.filter((y) => y.uid !== f.uid); } }));
+    steps.push(...this.paintSteps(cells, (x, c) => setTile(x, c.c, c.r, VOID, null, null)));
+    return {
+      title: `Riv ${rc.w} × ${rc.h}`,
+      reply: `Okej, jag river området: ${cells.length} rutor${things.length ? ` och ${things.length} saker` : ''}.`,
+      confirm: `Det här river ${cells.length} rutor${things.length ? ` och tar bort ${things.length} saker` : ''} i det markerade området. Skriv "ja" så river jag (det går att ångra).`,
+      steps,
+    };
+  }
+
+  /** The layout as the page's map draws it: tile colours and the things on them. */
+  map(): {
+    cols: number;
+    rows: number;
+    tiles: Array<string | null>;
+    furniture: Array<{ col: number; row: number; w: number; h: number; img: string; label: string; flip: boolean }>;
+  } | null {
+    const l = readLayout();
+    if (!l) return null;
+    const tiles = l.tiles.map((t, i) => {
+      if (t === VOID) return null;
+      const c = l.tileColors?.[i] as Color | null | undefined;
+      return colorHex(c ?? null, t === WALL ? '#3a3d52' : '#8c8478', t === WALL);
+    });
+    return {
+      cols: l.cols,
+      rows: l.rows,
+      tiles,
+      furniture: l.furniture
+        .map((f) => {
+          const a = this.catalog().asset(f.type);
+          if (!a) return null;
+          return { col: f.col, row: f.row, w: a.w, h: a.h, img: a.img, label: this.catalog().label(f.type), flip: f.type.endsWith(':left') };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null),
+    };
+  }
+
   /** The room's things, for the chat AI (and the page). */
-  contents(roomId: string): string[] {
+  contents(roomId: Where): string[] {
     const l = readLayout();
     const room = l && this.room(roomId, l);
     if (!l || !room) return [];
@@ -685,20 +835,20 @@ export class OfficeBuilder {
     return spots[0] ?? null;
   }
 
-  private single(l: Layout, rc: Rect, type: string): Array<{ uid: string; type: string; col: number; row: number }> | null {
+  private single(l: Layout, rc: Rect, type: string): Array<{ uid: string; type: string; col: number; row: number; color?: unknown }> | null {
     const spot = this.findSpot(l, rc, type);
     if (!spot) return null;
     return [{ uid: `fb-${type.toLowerCase()}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, type, ...spot }];
   }
 
   /** Desk + PC + chair, as the project rooms set them out. */
-  private workstation(l: Layout, rc: Rect): Array<{ uid: string; type: string; col: number; row: number }> | null {
+  private workstation(l: Layout, rc: Rect): Array<{ uid: string; type: string; col: number; row: number; color?: unknown }> | null {
     const id = `fb-ws-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     const desk = this.catalog().def('DESK_FRONT');
     const chair = this.catalog().def('CUSHIONED_BENCH');
     if (!desk || !chair) return null;
-    for (let r = rc.row + 1; r + 3 < rc.row + rc.h + 1; r++) {
-      for (let c = rc.col + 1; c + 3 <= rc.col + rc.w - 1; c++) {
+    for (let r = rc.row; r + 3 <= rc.row + rc.h; r++) {
+      for (let c = rc.col; c + 3 <= rc.col + rc.w; c++) {
         const items = [
           { uid: `${id}-desk`, type: 'DESK_FRONT', col: c, row: r },
           { uid: `${id}-pc`, type: 'PC_FRONT_OFF', col: c + 1, row: r },

@@ -151,6 +151,13 @@ body.embed .msg { max-width: 92%; }
 .progress { height: 12px; background: var(--bg-dark); border: 2px solid var(--border); }
 .progress > div { height: 100%; background: var(--green); width: 0; transition: width .4s; }
 #bLog { height: 32vh; }
+#bMap { max-width: 100%; image-rendering: pixelated; background: #0b0b12; border: 2px solid var(--border); cursor: crosshair; touch-action: none; display: block; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips button.on, .swatch.on { outline: 3px solid var(--amber); outline-offset: 1px; }
+.cat-title { grid-column: 1 / -1; margin: 8px 0 0; font-size: 14px; color: var(--accent-bright); font-weight: 600; }
+.item { position: relative; }
+.item .del { position: absolute; top: 2px; right: 2px; padding: 0 5px; font-size: 12px; box-shadow: none; }
+.area-on { color: var(--amber); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -184,6 +191,17 @@ body.embed .msg { max-width: 92%; }
     <div class="box" id="bJob" style="display:none">
       <div class="row"><b id="bJobTitle"></b><span class="hint" id="bJobCount"></span><button type="button" class="danger" id="bStop">Stoppa bygget</button></div>
       <div class="progress"><div id="bJobBar"></div></div>
+    </div>
+    <div class="box">
+      <h3>Karta – dra med musen (eller fingret) för att markera ett område</h3>
+      <canvas id="bMap" height="200"></canvas>
+      <div class="row">
+        <span class="hint" id="bAreaInfo">Inget markerat: ändringar gäller hela rummet du valt ovanför.</span>
+        <button type="button" id="bAreaClear" style="display:none">Ta bort markeringen</button>
+        <button type="button" class="primary" id="bAreaRoom" style="display:none" title="Väggar runt området och golv inuti">Bygg rum här</button>
+        <button type="button" class="danger" id="bAreaWipe" style="display:none" title="Tar bort golv, väggar och saker i området (kan ångras)">Riv allt här</button>
+      </div>
+      <div class="hint">Med ett område markerat lägger Freebuff tapet, golv och saker just där – och golv kan läggas även där det är tomt. Den gula rutan är där Freebuff jobbar.</div>
     </div>
     <div class="log" id="bLog"></div>
     <form class="row" id="bForm" autocomplete="off">
@@ -225,7 +243,17 @@ body.embed .msg { max-width: 92%; }
         <input id="bSearch" style="flex:1 1 220px" placeholder="Sök: dator, växt, soffa, tavla…">
         <label>Antal <input type="number" id="bCount" min="1" max="10" value="1" style="width:60px"></label>
       </div>
+      <div class="chips" id="bCats"></div>
+      <div class="hint">Färg på saken:</div>
+      <div class="swatches" id="bItemColors"></div>
       <div class="catalog" id="bCatalog"></div>
+      <h3>Finns inte det du vill ha? Låt Freebuff skapa det</h3>
+      <form class="row" id="bCreateForm" autocomplete="off">
+        <input id="bCreateText" style="flex:1 1 260px" maxlength="300" placeholder="T.ex. en gaming-dator med RGB, en kaffemaskin, en akvarium-hylla…">
+        <label>Förslag <input type="number" id="bCreateCount" min="1" max="4" value="2" style="width:56px"></label>
+        <button class="primary" type="submit">Rita &amp; bygg</button>
+      </form>
+      <div class="hint">En chatt-AI ritar saken som pixelkonst (det tar en stund och blir olika bra). Den hamnar under <b>Egna saker</b> och Freebuff ställer in den. Gillar du inte en: tryck ✕ på den för att slänga den.</div>
       <div class="hint">Klicka på en bild så hämtar Freebuff den och ställer den på en ledig plats i rummet. Vill du ta bort något: skriv t.ex. "ta bort soffan".</div>
     </div>
     <div class="hint">Freebuff går till varje bit i kontoret och bygger den. Enkla kommandon förstår han själv; annat läser en chatt-AI (Nvidia först) åt honom. Allt kan ångras.</div>
@@ -522,7 +550,7 @@ body.embed .msg { max-width: 92%; }
     chatRef.v = ''; meetRef.v = ''; dmRef.v = ''; peopleKey = ''; boardKey = '';
     renderAll(true);
     if (name === 'project') { pcKey = ''; loadProjectChat().then(renderProjectChat); }
-    if (name === 'build') { buildKeys = {}; loadBuild().then(renderBuild); }
+    if (name === 'build') { buildKeys = {}; loadBuild().then(renderBuild); loadMap(); }
   }
   $('tabs').addEventListener('click', (e) => { if (e.target.dataset && e.target.dataset.tab) showTab(e.target.dataset.tab); });
 
@@ -1554,6 +1582,12 @@ body.embed .msg { max-width: 92%; }
   let buildRoom = 'kontoret';
   try { buildRoom = localStorage.getItem('aioffice-build-room') || 'kontoret'; } catch {}
   let seenSearch = '';
+  let buildArea = null;          // { col, row, w, h } marked on the map
+  let buildCat = 'all';
+  let itemColor = '';            // '' = the item's own colours
+  let buildMap = null;
+  const mapImgs = new Map();
+  const imgUrl = (u) => (u.startsWith('/api/') ? api(u) : u);
   const buildRef = { v: '', first: true };
   async function loadBuild() {
     try { build = await call('/api/aioffice/build'); } catch (err) { toast(err.message, true); }
@@ -1571,7 +1605,7 @@ body.embed .msg { max-width: 92%; }
       renderBuild();
     } catch (err) { toast(err.message, true); }
   }
-  const buildDo = (action) => buildSend('/api/aioffice/build/do', { room: buildRoom, action });
+  const buildDo = (action) => buildSend('/api/aioffice/build/do', { room: buildRoom, area: buildArea, action });
   function renderBuild() {
     if (!build) return;
     const rooms = build.rooms || [];
@@ -1625,6 +1659,12 @@ body.embed .msg { max-width: 92%; }
         el('button', { type: 'button', class: 'swatch', title: `Tapet: ${c.name}`, style: `background:${c.hex}`, onclick: () => buildDo({ do: 'wall', color: c.name }) }, c.name)));
       $('bFloorColors').replaceChildren(...(build.walls || []).map((c) =>
         el('button', { type: 'button', class: 'swatch', title: `Golv: ${c.name}`, style: `background:${c.hex}`, onclick: () => buildDo({ do: 'floor', color: c.name }) }, c.name)));
+      $('bItemColors').replaceChildren(...[{ name: '', hex: '' }, ...(build.walls || [])].map((c) =>
+        el('button', { type: 'button', class: 'swatch' + (c.name === itemColor ? ' on' : ''), 'data-color': c.name,
+          title: c.name ? `Saken i ${c.name.toLowerCase()}` : 'Sakens egna färger',
+          style: c.hex ? `background:${c.hex}` : 'background:var(--card)',
+          onclick: () => { itemColor = c.name; for (const b of $('bItemColors').children) b.classList.toggle('on', b.dataset.color === itemColor); } },
+          c.name || 'Original')));
       $('bFloorPatterns').replaceChildren(...(build.floors || []).map((n) =>
         el('button', { type: 'button', class: 'swatch pattern', title: `Golvmönster ${n}`, onclick: () => buildDo({ do: 'floor', pattern: n }) },
           el('img', { src: `/assets/floors/floor_${n - 1}.png`, alt: `Mönster ${n}` }))));
@@ -1641,19 +1681,115 @@ body.embed .msg { max-width: 92%; }
     const q = $('bSearch').value.trim().toLowerCase();
     const hits = new Set(q && q === (build.search || '').toLowerCase() ? build.searchHits || [] : []);
     const stem = q.replace(/(arna|erna|orna|na|en|et|n|r)$/, '');
-    const offers = (build.offers || []).filter((o) => !q || hits.has(o.id) ||
-      [q, stem].some((w) => w.length >= 2 && (o.label.toLowerCase().includes(w) || o.id.toLowerCase().includes(w) || o.category.toLowerCase().includes(w))));
-    const key = q + '|' + offers.map((o) => o.id).join(',');
+    const cats = build.categories || {};
+    const all = build.offers || [];
+    const present = Object.keys(cats).filter((c) => all.some((o) => o.category === c));
+    if (buildCat !== 'all' && !present.includes(buildCat)) buildCat = 'all';
+    const chipKey = present.join(',') + buildCat;
+    if (buildKeys.cats !== chipKey) {
+      buildKeys.cats = chipKey;
+      $('bCats').replaceChildren(...['all', ...present].map((c) => el('button', { type: 'button', class: c === buildCat ? 'on' : '',
+        onclick: () => { buildCat = c; renderCatalog(); } }, c === 'all' ? 'Alla' : cats[c])));
+    }
+    const offers = all.filter((o) => (buildCat === 'all' || o.category === buildCat) && (!q || hits.has(o.id) ||
+      [q, stem].some((w) => w.length >= 2 && (o.label.toLowerCase().includes(w) || o.id.toLowerCase().includes(w)))));
+    const key = q + '|' + buildCat + '|' + offers.map((o) => o.id).join(',');
     if (key === buildKeys.catalog) return;
     buildKeys.catalog = key;
-    $('bCatalog').replaceChildren(...(offers.length ? offers.map((o) =>
-      el('button', { type: 'button', class: 'item' + (hits.has(o.id) ? ' hit' : ''), title: `Ställ in ${o.label}`,
-        onclick: () => buildDo({ do: 'add', item: o.id, count: Math.max(1, Math.min(10, Number($('bCount').value) || 1)) }) },
-        el('img', { src: o.img, alt: '', loading: 'lazy' }),
+    const card = (o) => el('div', { class: 'item' + (hits.has(o.id) ? ' hit' : ''), role: 'button', tabindex: '0', title: `Ställ in ${o.label}`,
+        onclick: () => buildDo({ do: 'add', item: o.id, count: Math.max(1, Math.min(10, Number($('bCount').value) || 1)), color: itemColor || undefined }) },
+        el('img', { src: imgUrl(o.img), alt: '', loading: 'lazy' }),
         el('span', null, o.label),
-        el('span', { class: 'size' }, `${o.w}×${o.h} rutor`)))
-      : [el('div', { class: 'hint' }, 'Inget i katalogen matchar. Prova "dator", "växt", "soffa"…')]));
+        el('span', { class: 'size' }, `${o.w}×${o.h} rutor`),
+        o.custom ? el('button', { type: 'button', class: 'del', title: 'Släng den här egna saken', onclick: (e) => {
+          e.stopPropagation();
+          if (confirm(`Släng "${o.label}"? Den tas bort ur katalogen och ur kontoret.`)) buildSend('/api/aioffice/build/custom/delete', { id: o.id });
+        } }, '✕') : null);
+    const out = [];
+    for (const c of Object.keys(cats)) {
+      const inCat = offers.filter((o) => o.category === c);
+      if (!inCat.length) continue;
+      if (buildCat === 'all') out.push(el('div', { class: 'cat-title' }, cats[c]));
+      out.push(...inCat.map(card));
+    }
+    $('bCatalog').replaceChildren(...(out.length ? out : [el('div', { class: 'hint' }, 'Inget matchar. Prova "dator", "växt", "soffa" – eller låt Freebuff skapa det nedanför.')]));
   }
+
+  // ── The map: mark an area ──
+  async function loadMap() {
+    try { buildMap = await call('/api/aioffice/build/map'); drawMap(); } catch {}
+  }
+  function mapGeom() {
+    const cv = $('bMap');
+    const cols = Math.min(64, (buildMap ? buildMap.cols : 20) + 4);
+    const rows = Math.min(64, (buildMap ? buildMap.rows : 12) + 4);
+    const width = Math.max(200, (cv.parentElement ? cv.parentElement.clientWidth - 32 : 600));
+    const t = Math.max(5, Math.min(22, Math.floor(width / cols)));
+    return { cols, rows, t };
+  }
+  function drawMap() {
+    const cv = $('bMap');
+    if (!buildMap || !cv.parentElement || !cv.parentElement.clientWidth) return;
+    const { cols, rows, t } = mapGeom();
+    if (cv.width !== cols * t || cv.height !== rows * t) { cv.width = cols * t; cv.height = rows * t; cv.style.height = `${rows * t}px`; cv.style.width = `${cols * t}px`; }
+    const g = cv.getContext('2d');
+    g.imageSmoothingEnabled = false;
+    g.fillStyle = '#0b0b12'; g.fillRect(0, 0, cv.width, cv.height);
+    g.strokeStyle = '#1a1a26'; g.lineWidth = 1;
+    for (let c = 0; c <= cols; c++) { g.beginPath(); g.moveTo(c * t + .5, 0); g.lineTo(c * t + .5, rows * t); g.stroke(); }
+    for (let r = 0; r <= rows; r++) { g.beginPath(); g.moveTo(0, r * t + .5); g.lineTo(cols * t, r * t + .5); g.stroke(); }
+    for (let r = 0; r < buildMap.rows; r++) for (let c = 0; c < buildMap.cols; c++) {
+      const col = buildMap.tiles[r * buildMap.cols + c];
+      if (!col) continue;
+      g.fillStyle = col; g.fillRect(c * t, r * t, t, t);
+    }
+    const items = [...buildMap.furniture].sort((a, b) => (a.row + a.h) - (b.row + b.h));
+    for (const f of items) {
+      let im = mapImgs.get(f.img);
+      if (!im) { im = new Image(); im.onload = () => drawMap(); im.src = imgUrl(f.img); mapImgs.set(f.img, im); }
+      if (!im.complete || !im.naturalWidth) continue;
+      if (f.flip) { g.save(); g.translate((f.col + f.w) * t, 0); g.scale(-1, 1); g.drawImage(im, 0, f.row * t, f.w * t, f.h * t); g.restore(); }
+      else g.drawImage(im, f.col * t, f.row * t, f.w * t, f.h * t);
+    }
+    if (buildMap.target) {
+      g.strokeStyle = '#ffd23f'; g.lineWidth = 2;
+      g.strokeRect(buildMap.target.col * t + 1, buildMap.target.row * t + 1, t - 2, t - 2);
+    }
+    const a = dragArea || buildArea;
+    if (a) {
+      g.fillStyle = 'rgba(232,169,58,.22)'; g.fillRect(a.col * t, a.row * t, a.w * t, a.h * t);
+      g.strokeStyle = '#e8a93a'; g.lineWidth = 2; g.setLineDash([5, 3]);
+      g.strokeRect(a.col * t + 1, a.row * t + 1, a.w * t - 2, a.h * t - 2); g.setLineDash([]);
+    }
+  }
+  let dragFrom = null, dragArea = null;
+  function tileAt(e) {
+    const cv = $('bMap'); const { cols, rows, t } = mapGeom(); const b = cv.getBoundingClientRect();
+    const sx = cv.width / b.width, sy = cv.height / b.height;
+    return { col: Math.max(0, Math.min(cols - 1, Math.floor((e.clientX - b.left) * sx / t))), row: Math.max(0, Math.min(rows - 1, Math.floor((e.clientY - b.top) * sy / t))) };
+  }
+  const rectOf = (a, b) => ({ col: Math.min(a.col, b.col), row: Math.min(a.row, b.row), w: Math.abs(a.col - b.col) + 1, h: Math.abs(a.row - b.row) + 1 });
+  $('bMap').addEventListener('pointerdown', (e) => { dragFrom = tileAt(e); dragArea = rectOf(dragFrom, dragFrom); $('bMap').setPointerCapture(e.pointerId); drawMap(); });
+  $('bMap').addEventListener('pointermove', (e) => { if (!dragFrom) return; dragArea = rectOf(dragFrom, tileAt(e)); drawMap(); });
+  $('bMap').addEventListener('pointerup', () => { if (!dragFrom) return; setArea(dragArea); dragFrom = null; dragArea = null; drawMap(); });
+  function setArea(a) {
+    buildArea = a;
+    $('bAreaInfo').textContent = a ? `Markerat: ${a.w} × ${a.h} rutor – tapet, golv, saker och det du skriver gäller här.` : 'Inget markerat: ändringar gäller hela rummet du valt ovanför.';
+    $('bAreaInfo').classList.toggle('area-on', !!a);
+    for (const id of ['bAreaClear', 'bAreaRoom', 'bAreaWipe']) $(id).style.display = a ? '' : 'none';
+    drawMap();
+  }
+  $('bAreaClear').addEventListener('click', () => setArea(null));
+  $('bAreaRoom').addEventListener('click', () => buildDo({ do: 'buildroom' }));
+  $('bAreaWipe').addEventListener('click', () => buildDo({ do: 'clear' }));
+  window.addEventListener('resize', () => { if (tab === 'build') drawMap(); });
+  $('bCreateForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const desc = $('bCreateText').value.trim();
+    if (!desc) return;
+    $('bCreateText').value = '';
+    buildDo({ do: 'create', desc, count: Math.max(1, Math.min(4, Number($('bCreateCount').value) || 1)) });
+  });
   $('bSearch').addEventListener('input', renderCatalog);
   $('bRoom').addEventListener('change', () => { setBuildRoom($('bRoom').value); renderBuild(); });
   $('bForm').addEventListener('submit', (e) => {
@@ -1661,7 +1797,7 @@ body.embed .msg { max-width: 92%; }
     const text = $('bText').value.trim();
     if (!text) return;
     $('bText').value = '';
-    buildSend('/api/aioffice/build/say', { room: buildRoom, text });
+    buildSend('/api/aioffice/build/say', { room: buildRoom, area: buildArea, text });
   });
   $('bResize').addEventListener('click', () => buildDo({ do: 'resize', w: Number($('bW').value), h: Number($('bH').value) }));
   $('bStop').addEventListener('click', () => buildSend('/api/aioffice/build/stop', {}));
@@ -1670,7 +1806,7 @@ body.embed .msg { max-width: 92%; }
   });
   $('bYes').addEventListener('click', () => buildSend('/api/aioffice/build/confirm', {}));
   $('bNo').addEventListener('click', () => buildSend('/api/aioffice/build/cancel', {}));
-  setInterval(async () => { if (tab === 'build') { await loadBuild(); renderBuild(); } }, 1000);
+  setInterval(async () => { if (tab === 'build') { await Promise.all([loadBuild(), loadMap()]); renderBuild(); } }, 1000);
 
   // ── Render + poll ────────────────────────────────────────
   function renderAll(force) {

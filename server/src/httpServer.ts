@@ -293,6 +293,11 @@ function registerWhiteboardRoutes(
         ) === 'privileged',
       claudeProvider,
       furniture: () => options.assetCache?.furniture?.catalog ?? [],
+      reloadFurniture: options.onReloadAssets
+        ? async () => {
+            await options.onReloadAssets!((msg) => options.store.broadcast(msg as never));
+          }
+        : undefined,
       bypassPermissions: () =>
         options.store.getAdapter()?.getSetting<boolean>('pixel-agents.bypassPermissions', false) === true,
     });

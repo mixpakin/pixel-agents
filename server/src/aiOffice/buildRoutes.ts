@@ -15,13 +15,21 @@ import type { AgentStateStore } from '../agentStateStore.js';
 import {
   BuildRunner,
   Catalog,
+  CATEGORY_NAMES,
+  type Color,
   colorFrom,
+  CUSTOM_PREFIX,
   FLOOR_PATTERNS,
   OfficeBuilder,
   type Plan,
+  type Rect,
   WALL_PRESETS,
+  type Where,
 } from './builder.js';
+import { customImage, deleteCustom, DRAW_PROMPT, saveDrawing } from './creator.js';
+import { writeLayoutToFile } from '../layoutPersistence.js';
 import { coderOf } from './coders.js';
+import { readLayout } from './projectRooms.js';
 
 type Guard = (request: FastifyRequest, reply: FastifyReply) => boolean;
 
@@ -29,10 +37,13 @@ export type BuildAction =
   | { do: 'resize'; w: number; h: number }
   | { do: 'wall'; color: string }
   | { do: 'floor'; pattern?: number; color?: string }
-  | { do: 'add'; item: string; count?: number }
+  | { do: 'add'; item: string; count?: number; color?: string }
   | { do: 'remove'; item: string }
   | { do: 'room'; name: string }
-  | { do: 'search'; q: string };
+  | { do: 'search'; q: string }
+  | { do: 'create'; desc: string; count?: number }
+  | { do: 'buildroom'; wall?: string; floor?: string }
+  | { do: 'clear' };
 
 const NUMBERS: Record<string, number> = { en: 1, ett: 1, två: 2, tre: 3, fyra: 4, fem: 5, sex: 6, sju: 7, åtta: 8, nio: 9, tio: 10 };
 const STOP = new Set(['och', 'en', 'ett', 'till', 'i', 'på', 'med', 'lägg', 'ställ', 'sätt', 'köp', 'hämta', 'vill', 'ha', 'jag', 'mig', 'ge', 'kan', 'du', 'det', 'den', 'rummet', 'kontoret', 'bygg', 'placera', 'några', 'fler', 'mer', 'ny', 'nya', 'nytt', 'ta', 'bort', 'släng', 'riv', 'ut']);
@@ -46,6 +57,13 @@ function body(request: FastifyRequest): Record<string, unknown> {
 export function parseBuildText(text: string, catalog: Catalog, roomNames: string[]): BuildAction[] | null {
   const out: BuildAction[] = [];
   const lower = text.toLowerCase();
+  // "Skapa / rita en ny …": Freebuff has it drawn (several designs for "flera", "tre olika" …).
+  if (/\b(skapa|rita|designa|uppfinn|tillverka|hitta på|gör en egen|gör egna)\b|modell|varianter|olika sorter/.test(lower)) {
+    const n = /\b(\d{1,2})\b/.exec(lower)?.[1];
+    const word = Object.keys(NUMBERS).find((w) => NUMBERS[w] > 1 && ` ${lower} `.replace(/[^\p{L}\d]+/gu, ' ').includes(` ${w} `));
+    const count = n ? Number(n) : word ? NUMBERS[word] : /flera|olika|några|modeller|varianter/.test(lower) ? 3 : 1;
+    return [{ do: 'create', desc: text, count: Math.max(1, Math.min(4, count)) }];
+  }
   const room = roomNames
     .filter((n) => n.length >= 3)
     .sort((a, b) => b.length - a.length)
@@ -54,6 +72,14 @@ export function parseBuildText(text: string, catalog: Catalog, roomNames: string
   for (const clause of lower.split(/,|\.|;|\boch\b|\bsen\b|\bsedan\b/)) {
     const c = clause.trim();
     if (!c) continue;
+    if (/bygg (ett |nytt )?rum|gör (ett |det )?(till )?(ett )?rum|rum här/.test(c)) {
+      out.push({ do: 'buildroom' });
+      continue;
+    }
+    if (/\b(riv|töm|rensa)\b/.test(c)) {
+      out.push({ do: 'clear' });
+      continue;
+    }
     const size = /(\d{1,2})\s*(?:x|×|\*|gånger|på)\s*(\d{1,2})/.exec(c);
     if (size) {
       out.push({ do: 'resize', w: Number(size[1]), h: Number(size[2]) });
@@ -85,7 +111,7 @@ export function parseBuildText(text: string, catalog: Catalog, roomNames: string
       if (item) {
         const numWord = words.find((w) => NUMBERS[w] !== undefined || /^\d{1,2}$/.test(w));
         const count = numWord ? (NUMBERS[numWord] ?? Number(numWord)) : 1;
-        out.push(removing ? { do: 'remove', item } : { do: 'add', item, count });
+        out.push(removing ? { do: 'remove', item } : { do: 'add', item, count, color: colorWord });
       }
     }
   }
@@ -100,6 +126,8 @@ export function registerBuildRoutes(
     furniture: () => FurnitureAsset[];
     /** A chat AI reads what the plain parser didn't understand. */
     ask: (system: string, user: string) => Promise<{ text?: string; error?: string; who?: string }>;
+    /** Reload the furniture (after Freebuff made something) and send it to every office. */
+    reloadFurniture?: () => Promise<void>;
   },
 ): void {
   const { store, privileged } = deps;
@@ -114,7 +142,7 @@ export function registerBuildRoutes(
     store.broadcast({ type: 'layoutLoaded', layout } as never);
   });
   runner.say('Freebuff', 'Hej chefen! Jag är kontorets byggare. Säg vad du vill ändra – t.ex. "gör kontoret 20x12", "blå tapet", "lägg till två växter" – eller välj i katalogen nedanför.');
-  let pending: { actions: BuildAction[]; room: string; text: string } | null = null;
+  let pending: { actions: BuildAction[]; room: Where; text: string } | null = null;
   let thinking = false;
   /** The last search Freebuff answered: the page filters its catalog by it. */
   let lastSearch = '';
@@ -145,7 +173,7 @@ export function registerBuildRoutes(
   };
 
   /** One action as a plan maker, in a room (a "room" action changes the room for the rest). */
-  const makers = (actions: BuildAction[], startRoom: string): { room: string; makers: Array<() => Plan | { error: string }> } => {
+  const makers = (actions: BuildAction[], startRoom: Where): { room: Where; makers: Array<() => Plan | { error: string }> } => {
     let room = startRoom;
     const list: Array<() => Plan | { error: string }> = [];
     for (const a of actions) {
@@ -173,10 +201,25 @@ export function registerBuildRoutes(
           break;
         }
         case 'add': {
-          const offer = catalog().find(a.item);
-          list.push(() => (offer ? builder.add(r, offer.id, a.count ?? 1) : { error: `jag hittar ingen ${a.item} i katalogen` }));
+          const offer = catalog().offers.find((o) => o.id === a.item) ?? catalog().find(a.item);
+          const c = a.color ? colorFrom(a.color) : null;
+          // Furniture keeps its shading: tinted (colorize), a little less bright than a wall.
+          const tint: Color | null = c ? { ...c, b: Math.round(c.b / 2), colorize: true } : null;
+          const name = c ? (WALL_PRESETS.find((p) => JSON.stringify(p.color) === JSON.stringify(c))?.name ?? a.color) : undefined;
+          list.push(() => (offer ? builder.add(r, offer.id, a.count ?? 1, tint, name) : { error: `jag hittar ingen ${a.item} i katalogen` }));
           break;
         }
+        case 'buildroom': {
+          const w = a.wall ? colorFrom(a.wall) : null;
+          const f = a.floor ? colorFrom(a.floor) : null;
+          list.push(() => builder.buildRoomAt(r, w, null, f));
+          break;
+        }
+        case 'clear':
+          list.push(() => builder.clearArea(r));
+          break;
+        case 'create':
+          break;
         case 'remove':
           list.push(() => builder.remove(r, a.item));
           break;
@@ -188,7 +231,7 @@ export function registerBuildRoutes(
   };
 
   /** Build the actions now, or ask first when one takes something away. */
-  const run = (actions: BuildAction[], room: string, text: string): string => {
+  const run = (actions: BuildAction[], room: Where, text: string): Where => {
     const { room: endRoom, makers: list } = makers(actions, room);
     for (const a of actions) {
       if (a.do !== 'search') continue;
@@ -213,29 +256,80 @@ export function registerBuildRoutes(
       break;
     }
     for (const m of list) runner.start(m);
-    if (!list.length && !actions.some((a) => a.do === 'search')) runner.say('Freebuff', 'Okej, jag jobbar i det rummet nu.');
+    if (!list.length && actions.some((a) => a.do === 'room') && !actions.some((a) => a.do === 'search' || a.do === 'create')) runner.say('Freebuff', 'Okej, jag jobbar i det rummet nu.');
     return endRoom;
   };
 
-  const interpret = async (text: string, roomId: string): Promise<{ actions: BuildAction[]; reply: string } | { error: string }> => {
+  /** Have the chat AI draw what the catalog lacks, then build it (several designs for "flera"). */
+  const create = async (desc: string, count: number, where: Where): Promise<void> => {
+    runner.say('Freebuff', count > 1 ? `Kul! Jag ritar ${count} olika förslag – det tar en liten stund…` : 'Kul! Jag ritar den – det tar en liten stund…');
+    const made: string[] = [];
+    for (let n = 0; n < count; n++) {
+      const ask = count > 1 ? `${desc}\n(Förslag ${n + 1} av ${count}: gör den tydligt annorlunda än de andra – annan form och färg.)` : desc;
+      const res = await deps.ask(DRAW_PROMPT, ask);
+      if (!res.text) {
+        runner.say('Freebuff', `Ritningen gick inte: ${res.error ?? 'ingen chatt-AI svarade'}.`);
+        break;
+      }
+      const drawn = saveDrawing(res.text);
+      if ('error' in drawn) {
+        runner.say('Freebuff', `Förslag ${n + 1} misslyckades: ${drawn.error}.`);
+        continue;
+      }
+      made.push(drawn.id);
+      runner.say('Freebuff', `Ritat: ${drawn.name}${res.who ? ` (ritad av ${res.who})` : ''}. Den finns nu under "Egna saker" i katalogen.`);
+    }
+    if (!made.length) return;
+    try {
+      await deps.reloadFurniture?.();
+    } catch (err) {
+      runner.say('Freebuff', `Jag kunde inte ladda in den nya saken: ${err instanceof Error ? err.message : String(err)}.`);
+      return;
+    }
+    run(made.map((id) => ({ do: 'add' as const, item: id, count: 1 })), where, desc);
+  };
+
+  /** Search, create (async) and build: everything a message or a button asked for. */
+  const perform = async (actions: BuildAction[], where: Where, text: string): Promise<Where> => {
+    const end = run(actions.filter((a) => a.do !== 'create'), where, text);
+    for (const a of actions) {
+      if (a.do !== 'create') continue;
+      thinking = true;
+      try {
+        await create(a.desc, Math.max(1, Math.min(4, a.count ?? 1)), end);
+      } finally {
+        thinking = false;
+      }
+    }
+    return end;
+  };
+
+  const interpret = async (text: string, where: Where): Promise<{ actions: BuildAction[]; reply: string } | { error: string }> => {
     const rooms = builder.rooms();
-    const room = rooms.find((r) => r.id === roomId) ?? rooms[0];
-    const inner = room ? OfficeBuilder.inner(room) : null;
+    const room = builder.room(where) ?? rooms[0];
+    const inner = room && !room.marked ? OfficeBuilder.inner(room) : null;
     const system = [
       'Du är Freebuff, AI-kontorets glada byggare. VD:n ber dig ändra kontoret (ett pixelkontor med rum).',
       'Svara ENDAST med JSON: {"svar":"kort svar på svenska som Freebuff","actions":[...]}',
       'Möjliga actions:',
-      '{"do":"resize","w":bredd,"h":höjd}  (rummets golv i rutor, 3-60)',
+      '{"do":"resize","w":bredd,"h":höjd}  (rummets golv i rutor, 3-60; inte för markerat område)',
       '{"do":"wall","color":"färgnamn eller #hex"}  (tapet/väggfärg)',
       '{"do":"floor","pattern":1-9,"color":"färgnamn eller #hex"}  (golv; båda valfria)',
-      '{"do":"add","item":"ID","count":antal}',
+      '{"do":"add","item":"ID","count":antal,"color":"färg (valfri)"}',
       '{"do":"remove","item":"ID eller namn"}',
       '{"do":"room","name":"rumsnamn"}  (byt rum för actions efter)',
       '{"do":"search","q":"sökord"}  (visa saker i katalogen så VD:n får välja bild)',
+      '{"do":"create","desc":"beskrivning av en ny sak","count":1-4}  (när katalogen saknar det VD:n vill ha – den ritas som pixelkonst)',
+      '{"do":"buildroom","wall":"färg","floor":"färg"}  (bygg ett rum i det markerade området)',
+      '{"do":"clear"}  (riv allt i det markerade området)',
       `Färgnamn: ${WALL_PRESETS.map((p) => p.name).join(', ')} (eller #hex).`,
       `Möbler (ID = namn): ${catalog().offers.map((o) => `${o.id} = ${o.label}`).join('; ')}`,
       `Rum: ${rooms.map((r) => { const i = OfficeBuilder.inner(r); return `${r.name} (${i.w}×${i.h})`; }).join(', ')}`,
-      room && inner ? `VD:n tittar på ${room.name}, ${inner.w}×${inner.h} rutor, med: ${builder.contents(room.id).join(', ') || 'inget'}.` : '',
+      room?.marked
+        ? `VD:n har markerat ett område på kartan: ${room.rect.w} × ${room.rect.h} rutor. Ändringar gäller där.`
+        : room && inner
+          ? `VD:n tittar på ${room.name}, ${inner.w}×${inner.h} rutor, med: ${builder.contents(room.id).join(', ') || 'inget'}.`
+          : '',
       'Är det bara prat eller en fråga: tom actions-lista och ett kort svar. Gör inte mer än VD:n bad om.',
     ].join('\n');
     const res = await deps.ask(system, text);
@@ -253,12 +347,22 @@ export function registerBuildRoutes(
     }
   };
 
+  /** Where a request goes: the marked area when there is one, else the room. */
+  const whereOf = (b: Record<string, unknown>): { room: string; where: Where } => {
+    const room = typeof b.room === 'string' ? b.room : 'kontoret';
+    const a = b.area as Partial<Rect> | null | undefined;
+    const ok = a && typeof a === 'object' && [a.col, a.row, a.w, a.h].every((n) => typeof n === 'number' && Number.isFinite(n));
+    return { room, where: ok ? (a as Rect) : room };
+  };
+  const roomOut = (w: Where, fallback: string) => (typeof w === 'string' ? w : fallback);
+
   app.get('/api/aioffice/build', async (request, reply) => {
     if (!privileged(request, reply)) return;
     const who = builderAgent();
     reply.send({
       rooms: builder.rooms().map((r) => ({ id: r.id, name: r.name, ...OfficeBuilder.inner(r) })),
       offers: catalog().offers,
+      categories: CATEGORY_NAMES,
       walls: WALL_PRESETS.map((p) => ({ name: p.name, hex: p.hex })),
       floors: FLOOR_PATTERNS,
       job: runner.view(),
@@ -273,6 +377,38 @@ export function registerBuildRoutes(
     });
   });
 
+  // The map the VD marks areas on: tile colours, things, where Freebuff works.
+  app.get('/api/aioffice/build/map', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    reply.send({ ...(builder.map() ?? { cols: 0, rows: 0, tiles: [], furniture: [] }), target: runner.target });
+  });
+
+  // A picture Freebuff had drawn.
+  app.get<{ Params: { id: string } }>('/api/aioffice/build/img/:id', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const png = customImage(request.params.id);
+    if (!png) return reply.code(404).send({ error: 'ingen sådan bild' });
+    reply.header('Cache-Control', 'max-age=86400').type('image/png').send(png);
+  });
+
+  // Throw away one of Freebuff's own things (and take it out of the office).
+  app.post('/api/aioffice/build/custom/delete', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const id = String(body(request).id ?? '');
+    if (!id.startsWith(CUSTOM_PREFIX)) return reply.code(400).send({ error: 'bara egna saker kan slängas' });
+    const label = catalog().label(id);
+    const l = readLayout();
+    if (l && l.furniture.some((f) => f.type.split(':')[0] === id)) {
+      l.furniture = l.furniture.filter((f) => f.type.split(':')[0] !== id);
+      writeLayoutToFile(l);
+      store.broadcast({ type: 'layoutLoaded', layout: l } as never);
+    }
+    if (!deleteCustom(id)) return reply.code(404).send({ error: 'hittade inte saken' });
+    await deps.reloadFurniture?.();
+    runner.say('Freebuff', `Slängt: ${label}.`);
+    reply.send({ ok: true });
+  });
+
   app.get('/api/aioffice/build/state', async (request, reply) => {
     if (!privileged(request, reply)) return;
     reply.send({ agentId: builderAgent()?.id ?? null, target: runner.target });
@@ -282,15 +418,14 @@ export function registerBuildRoutes(
     if (!privileged(request, reply)) return;
     const b = body(request);
     const text = typeof b.text === 'string' ? b.text.trim().slice(0, 1000) : '';
-    let room = typeof b.room === 'string' ? b.room : 'kontoret';
+    const { room, where } = whereOf(b);
     if (!text) return reply.code(400).send({ error: 'tomt meddelande' });
     runner.say('VD', text);
     if (pending && /^(ja|japp|jajamen|kör|ok|okej|gör det|bygg|yes)\b/i.test(text)) {
       const p = pending;
       pending = null;
-      const { makers: list } = makers(p.actions, p.room);
-      for (const m of list) runner.start(m);
-      return reply.send({ ok: true, room: p.room });
+      for (const m of makers(p.actions, p.room).makers) runner.start(m);
+      return reply.send({ ok: true, room });
     }
     if (pending && /^(nej|avbryt|stopp|glöm)/i.test(text)) {
       pending = null;
@@ -299,47 +434,65 @@ export function registerBuildRoutes(
     }
     pending = null;
     lastSearch = '';
+    if (thinking) {
+      runner.say('Freebuff', 'Vänta lite, jag håller fortfarande på med förra grejen!');
+      return reply.send({ ok: true, room });
+    }
     const names = builder.rooms().map((r) => r.name);
     const parsed = parseBuildText(text, catalog(), names);
+    // Answer at once; drawing takes a while and the page polls the chat.
     if (parsed) {
-      room = run(parsed, room, text);
-      return reply.send({ ok: true, room });
-    }
-    if (thinking) {
-      runner.say('Freebuff', 'Vänta lite, jag funderar fortfarande på förra grejen!');
-      return reply.send({ ok: true, room });
+      const end = run(parsed.filter((a) => a.do !== 'create'), where, text);
+      if (parsed.some((a) => a.do === 'create')) void perform(parsed.filter((a) => a.do === 'create'), end, text);
+      return reply.send({ ok: true, room: roomOut(end, room) });
     }
     thinking = true;
-    try {
-      const res = await interpret(text, room);
-      if ('error' in res) {
-        runner.say('Freebuff', `Jag förstod inte riktigt (${res.error}). Prova t.ex. "gör rummet 12x10", "grön tapet" eller välj i katalogen.`);
-      } else {
-        if (res.reply) runner.say('Freebuff', res.reply);
-        if (res.actions.length) room = run(res.actions, room, text);
+    void (async () => {
+      try {
+        const res = await interpret(text, where);
+        if ('error' in res) {
+          runner.say('Freebuff', `Jag förstod inte riktigt (${res.error}). Prova t.ex. "gör rummet 12x10", "grön tapet", "skapa en gaming-dator" eller välj i katalogen.`);
+        } else {
+          if (res.reply) runner.say('Freebuff', res.reply);
+          thinking = false;
+          if (res.actions.length) await perform(res.actions, where, text);
+        }
+      } finally {
+        thinking = false;
       }
-    } finally {
-      thinking = false;
-    }
+    })();
     reply.send({ ok: true, room });
   });
 
   app.post('/api/aioffice/build/do', async (request, reply) => {
     if (!privileged(request, reply)) return;
     const b = body(request);
-    const room = typeof b.room === 'string' ? b.room : 'kontoret';
+    const { room, where } = whereOf(b);
     const a = b.action as BuildAction | undefined;
     if (!a || typeof a !== 'object' || typeof a.do !== 'string') return reply.code(400).send({ error: 'okänd åtgärd' });
     pending = null;
-    const describe: Record<string, string> = {
-      resize: a.do === 'resize' ? `Gör rummet ${a.w} × ${a.h}` : '',
-      wall: a.do === 'wall' ? `Tapet: ${a.color}` : '',
-      floor: a.do === 'floor' ? `Golv: ${[a.pattern ? `mönster ${a.pattern}` : '', a.color ?? ''].filter(Boolean).join(', ')}` : '',
-      add: a.do === 'add' ? `Ställ in: ${catalog().offers.find((o) => o.id === a.item)?.label ?? a.item}${(a.count ?? 1) > 1 ? ` × ${a.count}` : ''}` : '',
-      remove: a.do === 'remove' ? `Ta bort: ${a.item}` : '',
-    };
-    runner.say('VD', describe[a.do] || a.do);
-    reply.send({ ok: true, room: run([a], room, describe[a.do] || a.do) });
+    const label = (id: string) => catalog().offers.find((o) => o.id === id)?.label ?? id;
+    const here = typeof where === 'object' ? ' (markerat område)' : '';
+    const describe =
+      a.do === 'resize' ? `Gör rummet ${a.w} × ${a.h}`
+      : a.do === 'wall' ? `Tapet: ${a.color}`
+      : a.do === 'floor' ? `Golv: ${[a.pattern ? `mönster ${a.pattern}` : '', a.color ?? ''].filter(Boolean).join(', ')}`
+      : a.do === 'add' ? `Ställ in: ${label(a.item)}${(a.count ?? 1) > 1 ? ` × ${a.count}` : ''}${a.color ? `, ${a.color}` : ''}`
+      : a.do === 'remove' ? `Ta bort: ${a.item}`
+      : a.do === 'buildroom' ? 'Bygg ett rum här'
+      : a.do === 'clear' ? 'Riv allt här'
+      : a.do === 'create' ? `Skapa: ${a.desc}`
+      : a.do;
+    runner.say('VD', describe + here);
+    if (a.do === 'create') {
+      if (thinking) {
+        runner.say('Freebuff', 'Vänta lite, jag håller fortfarande på med förra grejen!');
+        return reply.send({ ok: true, room });
+      }
+      void perform([a], where, describe);
+      return reply.send({ ok: true, room });
+    }
+    reply.send({ ok: true, room: roomOut(run([a], where, describe), room) });
   });
 
   app.post('/api/aioffice/build/confirm', async (request, reply) => {
