@@ -14,6 +14,7 @@ import type { TerminalSessions } from '../terminal/terminalSessions.js';
 import { listDirectories } from '../directories.js';
 import { whiteboardAgents } from '../whiteboard.js';
 import { AiOfficeChat } from './chat.js';
+import { CoderDiscussions } from './discussion.js';
 import { BRIEF_FILE, JobTracker, knownProject, readBrief, writeBrief } from './jobs.js';
 import { chatCompletion, cleanApiKey, LLM_SERVICES, serviceById } from './llm.js';
 import { loadOrg, parseLevels, saveOrgLevels, subordinatesOf } from './org.js';
@@ -48,6 +49,10 @@ export function registerAiOfficeRoutes(
   const coderName = (agentId: number) => store.get(agentId)?.agentName || `Kodare #${agentId}`;
   // A coder's finished job is reported in its project's chat.
   const jobs = new JobTracker(store, ptyManager, (job) => {
+    if (job.discussion) {
+      discussions.onJobFinished(job);
+      return;
+    }
     if (!job.project) return;
     const parts = [
       `Klar med "${job.title}".`,
@@ -56,7 +61,11 @@ export function registerAiOfficeRoutes(
     ].filter(Boolean);
     chat.projectNote(job.project, coderName(job.agentId), parts.join('\n\n'));
   });
-  app.addHook('onClose', async () => jobs.dispose());
+  const discussions = new CoderDiscussions(jobs, (project, from, text) => chat.projectNote(project, from, text));
+  app.addHook('onClose', async () => {
+    jobs.dispose();
+    discussions.dispose();
+  });
 
   app.get('/api/aioffice', async (request, reply) => {
     if (!privileged(request, reply)) return;
@@ -186,7 +195,11 @@ export function registerAiOfficeRoutes(
       reply.code(404).send({ error: 'okänt projekt' });
       return;
     }
-    reply.send({ log: chat.projectLog(dir), busy: chat.projectBusy(dir) });
+    reply.send({
+      log: chat.projectLog(dir),
+      busy: chat.projectBusy(dir),
+      discussion: discussions.view(dir),
+    });
   });
 
   app.post('/api/aioffice/project/chat', async (request, reply) => {
@@ -236,6 +249,34 @@ export function registerAiOfficeRoutes(
       chat.projectNote(dir, 'System', 'Ingen i projektet heter så. Skriv @ och början av namnet, t.ex. @Claude eller @Nvidia.');
     }
     reply.code(result.ok ? 200 : 400).send(result);
+  });
+
+  // Every terminal coder in the project answers, then reads the others and answers again.
+  app.post('/api/aioffice/project/discuss', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const b = body(request);
+    const dir = knownProject(b.project);
+    const text = typeof b.text === 'string' ? b.text.trim() : '';
+    if (!dir || !text) {
+      reply.code(400).send({ error: 'projekt och fråga behövs' });
+      return;
+    }
+    const teamNames = new Set((loadOrg()[dir] ?? []).flat().map((n) => n.toLowerCase()));
+    const staffAgents = new Set(loadStaff().map((m) => roster.agentIdOf(m.id)));
+    const coders = whiteboardAgents(store, ptyManager)
+      .filter((a) => a.canSend && !staffAgents.has(a.id))
+      .filter((a) => teamNames.size === 0 || (!!a.agentName && teamNames.has(a.agentName.toLowerCase())))
+      .map((a) => ({ agentId: a.id, name: a.agentName || a.name }));
+    chat.projectNote(dir, 'VD', `Fråga till alla kodare: ${text}`);
+    const result = await discussions.start(dir, text, coders, chat.settings.coderRounds);
+    if (!result.ok) chat.projectNote(dir, 'System', `Kunde inte starta: ${result.error}`);
+    reply.code(result.ok ? 200 : 400).send(result);
+  });
+
+  app.post('/api/aioffice/project/discuss/stop', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const dir = knownProject(body(request).project);
+    reply.send({ ok: !!dir && discussions.stop(dir) });
   });
 
   // ── Project brief (PROJEKT.md in the project folder) ──
@@ -548,6 +589,7 @@ export function registerAiOfficeRoutes(
   app.post('/api/aioffice/reset', async (request, reply) => {
     if (!privileged(request, reply)) return;
     chat.reset();
+    discussions.stopAll();
     reply.send({ ok: true });
   });
 }

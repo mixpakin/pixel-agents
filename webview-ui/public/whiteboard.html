@@ -204,7 +204,18 @@ body.embed .msg { max-width: 92%; }
     <form class="row" id="pcForm" autocomplete="off">
       <input id="pcText" style="flex:1 1 300px" maxlength="4000" placeholder="Skriv till projektet… (@Claude gör X → skickas till terminalen)">
       <button class="primary" type="submit">Skicka</button>
+      <button type="button" id="pcAskAll" title="Alla kodare i terminalen svarar, läser varandras svar och svarar igen">Fråga alla kodare</button>
     </form>
+    <div class="row" id="pcDiscBox" style="display:none">
+      <span class="hint" id="pcDisc"></span>
+      <button type="button" class="danger" id="pcDiscStop">Stoppa diskussionen</button>
+    </div>
+    <div class="settings">
+      <label>Rundor per meddelande <input type="number" min="1" max="10" data-setting="chatRounds"></label>
+      <label>Max anrop per gång <input type="number" min="1" max="200" data-setting="maxCalls"></label>
+      <label>Kodar-rundor <input type="number" min="1" max="5" data-setting="coderRounds"></label>
+    </div>
+    <div class="hint">1 runda = chatt-AI:erna svarar dig en gång; fler rundor = de pratar med varandra. <b>Fråga alla kodare</b>: Claude, Copilot, Freebuff m.fl. skriver var sitt svar i en fil i projektmappen (ai-diskussion), läser sedan varandras svar och svarar igen – så många kodar-rundor du valt. Hela diskussionen samlas i ai-diskussion/DISKUSSION.md.</div>
     <div class="hint">Här syns allt som händer i projektet: dina meddelanden, chatt-AI:ernas svar och kodarnas rapporter när de blir klara. <b>@Namn</b> riktar sig till en: en chatt-AI svarar här, en kodare (Claude, Copilot, Freebuff) får meddelandet i sin terminal och rapporterar tillbaka hit. Utan @ svarar projektets chatt-AI:er.</div>
   </div>
 </section>
@@ -502,13 +513,14 @@ body.embed .msg { max-width: 92%; }
   // ── Project chat ─────────────────────────────────────────
   let pcLog = [];
   let pcBusy = false;
+  let pcDisc = null;
   let pcKey = '';
   async function loadProjectChat() {
     if (!currentProject) { pcLog = []; return; }
     try {
       const res = await fetch(`${api('/api/aioffice/project/chat')}&project=${encodeURIComponent(currentProject)}`);
       const data = await res.json();
-      if (res.ok) { pcLog = data.log || []; pcBusy = !!data.busy; }
+      if (res.ok) { pcLog = data.log || []; pcBusy = !!data.busy; pcDisc = data.discussion || null; }
     } catch {}
   }
   function renderProjectChat() {
@@ -530,6 +542,12 @@ body.embed .msg { max-width: 92%; }
         ? `I projektet (från organisationen på Tavlan): ${names.join(', ')}`
         : 'Alla chatt-AI:er svarar här. Dra in AI:er i organisationen på Tavlan för att bestämma vilka som hör till projektet.';
     $('pcBusy').textContent = pcBusy ? 'AI:erna svarar…' : '';
+    $('pcDiscBox').style.display = pcDisc ? '' : 'none';
+    $('pcAskAll').disabled = !!pcDisc;
+    if (pcDisc) {
+      $('pcDisc').textContent = `Kodardiskussion runda ${pcDisc.round} av ${pcDisc.rounds}` +
+        (pcDisc.waitingFor.length ? ` – väntar på ${pcDisc.waitingFor.join(', ')}` : '');
+    }
     const k = currentProject + ':' + pcLog.length + ':' + (pcLog.length ? pcLog[pcLog.length - 1].id : 0);
     if (k === pcKey) return;
     pcKey = k;
@@ -563,6 +581,23 @@ body.embed .msg { max-width: 92%; }
       await loadProjectChat();
       renderProjectChat();
     } catch (err) { toast(err.message, true); $('pcText').value = text; }
+  });
+  $('pcAskAll').addEventListener('click', async () => {
+    const text = $('pcText').value.trim();
+    if (!currentProject) { toast('Välj ett projekt först', true); return; }
+    if (!text) { toast('Skriv frågan i rutan först', true); return; }
+    $('pcText').value = '';
+    try {
+      await call('/api/aioffice/project/discuss', 'POST', { project: currentProject, text });
+      toast('Frågan är skickad till alla kodare');
+    } catch (err) { toast(err.message, true); $('pcText').value = text; }
+    await loadProjectChat();
+    renderProjectChat();
+  });
+  $('pcDiscStop').addEventListener('click', async () => {
+    try { await call('/api/aioffice/project/discuss/stop', 'POST', { project: currentProject }); } catch {}
+    await loadProjectChat();
+    renderProjectChat();
   });
   $('removeProjBtn').addEventListener('click', async () => {
     if (!needProject()) return;

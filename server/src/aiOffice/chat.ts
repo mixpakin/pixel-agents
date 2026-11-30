@@ -35,6 +35,8 @@ export interface ChatSettings {
   ideasMax: number;
   /** Most model calls one chat message or meeting may spend. */
   maxCalls: number;
+  /** Rounds of a coders' discussion (every terminal answers, then reads the others'). */
+  coderRounds: number;
 }
 
 export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
@@ -42,10 +44,12 @@ export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
   conferenceRounds: 2,
   ideasMax: 5,
   maxCalls: 20,
+  coderRounds: 2,
 };
 
 const SETTING_LIMITS: Record<keyof ChatSettings, [number, number]> = {
   chatRounds: [1, 10],
+  coderRounds: [1, 5],
   conferenceRounds: [1, 10],
   ideasMax: [1, 20],
   maxCalls: [1, 200],
@@ -422,6 +426,7 @@ export class AiOfficeChat {
     const run = { calls: 0, abort };
     void (async () => {
       try {
+        for (let round = 0; round < this.settings.chatRounds; round++)
         for (const member of answerers) {
           if (abort.signal.aborted || run.calls >= this.settings.maxCalls) return;
           const history = this.log
@@ -438,6 +443,7 @@ export class AiOfficeChat {
                   member,
                   answerers,
                   `Ni är i projektchatten för projektet "${projectName}". Där syns VD:s meddelanden och kodarnas rapporter (vad som är gjort). ` +
+                    (round > 0 ? 'Det här är en ny runda: reagera på vad kollegorna just sa – håll med, bygg vidare eller ifrågasätt. ' : '') +
                     'Svara konkret om projektet. Vill du att en kodare ska göra något: föreslå det för VD, som skickar det med @Namn.' +
                     (brief ? `\n\nProjektbrief:\n${brief.slice(0, 3000)}` : ''),
                 ),

@@ -51,6 +51,8 @@ export interface Job {
   /** `git diff --stat` between the snapshots. */
   files?: string;
   review?: JobReview;
+  /** Part of a coders' discussion (discussion.ts): no undo point, own report. */
+  discussion?: boolean;
 }
 
 const FILE = 'ai-office-jobs.json';
@@ -211,13 +213,16 @@ export class JobTracker {
     title: string;
     text: string;
     project?: string;
+    discussion?: boolean;
   }): Promise<{ sent: boolean; snapshot?: string; gitNote?: string }> {
     const session = this.ptyManager?.get(input.agentId);
     if (!session || session.hasExited) return { sent: false };
     const dir = knownProject(input.project);
     let snap: string | undefined;
     let gitNote: string | undefined;
-    if (dir) {
+    if (dir && input.discussion) {
+      // Answers only: nothing to undo.
+    } else if (dir) {
       try {
         snap = await snapshot(dir, `Före: ${input.title}`);
       } catch (err) {
@@ -245,7 +250,8 @@ export class JobTracker {
       sentAt: Date.now(),
       status: 'running',
       ...(snap ? { snapshot: snap } : {}),
-      ...(gitNote ? { gitNote } : {}),
+      ...(gitNote && !input.discussion ? { gitNote } : {}),
+      ...(input.discussion ? { discussion: true } : {}),
     };
     this.save();
     return { sent: true, ...(snap ? { snapshot: snap } : {}), ...(gitNote ? { gitNote } : {}) };
