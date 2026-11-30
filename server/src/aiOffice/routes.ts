@@ -14,8 +14,10 @@ import type { TerminalSessions } from '../terminal/terminalSessions.js';
 import { listDirectories } from '../directories.js';
 import { whiteboardAgents } from '../whiteboard.js';
 import { AiOfficeChat } from './chat.js';
+import { Autopilot } from './autopilot.js';
 import { CoderDiscussions } from './discussion.js';
 import { projectMembers, saveProjectMembers } from './projectMembers.js';
+import type { Job } from './jobs.js';
 import { BRIEF_FILE, JobTracker, knownProject, readBrief, writeBrief } from './jobs.js';
 import { chatCompletion, cleanApiKey, LLM_SERVICES, serviceById } from './llm.js';
 import { loadOrg, parseLevels, saveOrgLevels, subordinatesOf } from './org.js';
@@ -55,6 +57,7 @@ export function registerAiOfficeRoutes(
       return;
     }
     if (!job.project) return;
+    void autopilot.onJobFinished(job);
     const parts = [
       `Klar med "${job.title}".`,
       job.summary ? job.summary : '',
@@ -63,6 +66,25 @@ export function registerAiOfficeRoutes(
     chat.projectNote(job.project, coderName(job.agentId), parts.join('\n\n'));
   });
   const discussions = new CoderDiscussions(jobs, (project, from, text) => chat.projectNote(project, from, text));
+  const autopilot = new Autopilot({
+    jobs,
+    note: (project, from, text) => chat.projectNote(project, from, text),
+    ask: (staffId, system, user) => chat.ask(staffId, system, user),
+    review: (job, staffId) => reviewJob(job, staffId),
+    team: (project) => {
+      const crew = officeCrew();
+      const chosen = new Set(projectMembers(project, crew.map((c) => c.name)).map((n) => n.toLowerCase()));
+      const ready = new Set(chat.participants().map((m) => m.id));
+      const chatCrew = crew.filter((c) => c.member && ready.has(c.member.id));
+      const pickedChat = chatCrew.filter((c) => chosen.has(c.name.toLowerCase()));
+      return {
+        chatAis: (pickedChat.length ? pickedChat : chatCrew).map((c) => ({ id: c.member!.id, name: c.name })),
+        coders: crew
+          .filter((c) => c.kind === 'coder' && c.canSend && chosen.has(c.name.toLowerCase()))
+          .map((c) => ({ agentId: c.agentId, name: c.name })),
+      };
+    },
+  });
   app.addHook('onClose', async () => {
     jobs.dispose();
     discussions.dispose();
@@ -155,14 +177,8 @@ export function registerAiOfficeRoutes(
     reply.code(result.ok ? 200 : 400).send(result);
   });
 
-  app.post<{ Params: { id: string } }>('/api/aioffice/job/:id/review', async (request, reply) => {
-    if (!privileged(request, reply)) return;
-    const job = jobs.get(request.params.id);
-    const staffId = body(request).staffId;
-    if (!job || typeof staffId !== 'string') {
-      reply.code(400).send({ error: 'okänd uppgift eller granskare' });
-      return;
-    }
+  /** A chat AI reviews a finished job (its diff, the brief, the coder's summary). */
+  const reviewJob = async (job: Job, staffId: string): Promise<{ text?: string; error?: string }> => {
     const diff = await jobs.diff(job.taskId);
     const brief = job.project ? readBrief(job.project).slice(0, 4000) : '';
     const answer = await chat.ask(
@@ -179,12 +195,26 @@ export function registerAiOfficeRoutes(
         .filter(Boolean)
         .join('\n\n'),
     );
-    if (!answer.text) {
-      reply.code(400).send({ error: answer.error ?? 'inget svar' });
+    if (answer.text) {
+      const by = loadStaff().find((m) => m.id === staffId)?.name ?? 'Granskare';
+      jobs.setReview(job.taskId, { by, text: answer.text, at: Date.now() });
+    }
+    return answer;
+  };
+
+  app.post<{ Params: { id: string } }>('/api/aioffice/job/:id/review', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const job = jobs.get(request.params.id);
+    const staffId = body(request).staffId;
+    if (!job || typeof staffId !== 'string') {
+      reply.code(400).send({ error: 'okänd uppgift eller granskare' });
       return;
     }
-    const by = loadStaff().find((m) => m.id === staffId)?.name ?? 'Granskare';
-    jobs.setReview(job.taskId, { by, text: answer.text, at: Date.now() });
+    const result = await reviewJob(job, staffId);
+    if (!result.text) {
+      reply.code(400).send({ error: result.error ?? 'inget svar' });
+      return;
+    }
     reply.send({ ok: true });
   });
 
@@ -200,6 +230,7 @@ export function registerAiOfficeRoutes(
       log: chat.projectLog(dir),
       busy: chat.projectBusy(dir),
       discussion: discussions.view(dir),
+      autopilot: autopilot.view(dir),
     });
   });
 
@@ -319,6 +350,37 @@ export function registerAiOfficeRoutes(
     const result = await discussions.start(dir, text, coders, chat.settings.coderRounds);
     if (!result.ok) chat.projectNote(dir, 'System', `Kunde inte starta: ${result.error}`);
     reply.code(result.ok ? 200 : 400).send(result);
+  });
+
+  // ── Autopilot: plan → VD approves → coders build → reviews → fixes ──
+  app.post('/api/aioffice/autopilot/start', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const b = body(request);
+    const dir = knownProject(b.project);
+    const goal = typeof b.goal === 'string' ? b.goal.trim() : '';
+    if (!dir || !goal) {
+      reply.code(400).send({ error: 'projekt och mål behövs' });
+      return;
+    }
+    chat.projectNote(dir, 'VD', `Autopilot: ${goal}`);
+    // Planning takes a while: answer now, the plan arrives in the chat.
+    void autopilot.start(dir, goal).then((r) => {
+      if (!r.ok && r.error !== 'ingen plan') chat.projectNote(dir, 'System', `Autopiloten startade inte: ${r.error}`);
+    });
+    reply.send({ ok: true });
+  });
+
+  app.post('/api/aioffice/autopilot/approve', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const dir = knownProject(body(request).project);
+    const r = dir ? await autopilot.approve(dir) : { ok: false, error: 'okänt projekt' };
+    reply.code(r.ok ? 200 : 400).send(r);
+  });
+
+  app.post('/api/aioffice/autopilot/stop', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const dir = knownProject(body(request).project);
+    reply.send({ ok: !!dir && autopilot.stop(dir) });
   });
 
   app.post('/api/aioffice/project/discuss/stop', async (request, reply) => {
@@ -638,6 +700,7 @@ export function registerAiOfficeRoutes(
     if (!privileged(request, reply)) return;
     chat.reset();
     discussions.stopAll();
+    autopilot.stopAll();
     reply.send({ ok: true });
   });
 }

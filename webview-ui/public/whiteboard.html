@@ -205,8 +205,19 @@ body.embed .msg { max-width: 92%; }
     <form class="row" id="pcForm" autocomplete="off">
       <input id="pcText" style="flex:1 1 300px" maxlength="4000" placeholder="Skriv till de valda… (eller @Namn till en)">
       <button class="primary" type="submit">Skicka</button>
+      <button type="button" class="primary" id="pcAuto" title="Skriv målet (t.ex. &quot;Skapa ett spel där …&quot;): AI:erna planerar, du godkänner, kodarna bygger, chatt-AI:erna granskar och kodarna rättar">Autopilot</button>
       <button type="button" id="pcAskAll" title="De valda kodarna (alla kodare om ingen är vald) svarar, läser varandras svar och svarar igen">Fråga alla kodare</button>
     </form>
+    <div class="box" id="pcAutoBox" style="display:none">
+      <h3 id="pcAutoTitle">Autopilot</h3>
+      <div class="staff" id="pcAutoParts"></div>
+      <div class="row">
+        <button type="button" class="primary" id="pcAutoApprove">Godkänn plan och bygg</button>
+        <button type="button" id="pcAutoRedo">Gör om planen</button>
+        <button type="button" class="danger" id="pcAutoStop">Stoppa autopiloten</button>
+        <button type="button" id="pcAutoPreview">Förhandsvisa</button>
+      </div>
+    </div>
     <div class="row" id="pcDiscBox" style="display:none">
       <span class="hint" id="pcDisc"></span>
       <button type="button" class="danger" id="pcDiscStop">Stoppa diskussionen</button>
@@ -516,13 +527,14 @@ body.embed .msg { max-width: 92%; }
   let pcBusy = false;
   let pcDisc = null;
   let pcCrew = [];
+  let pcAuto = null;
   let pcKey = '';
   async function loadProjectChat() {
     if (!currentProject) { pcLog = []; return; }
     try {
       const res = await fetch(`${api('/api/aioffice/project/chat')}&project=${encodeURIComponent(currentProject)}`);
       const data = await res.json();
-      if (res.ok) { pcLog = data.log || []; pcBusy = !!data.busy; pcDisc = data.discussion || null; }
+      if (res.ok) { pcLog = data.log || []; pcBusy = !!data.busy; pcDisc = data.discussion || null; pcAuto = data.autopilot || null; }
       const mres = await fetch(`${api('/api/aioffice/project/members')}&project=${encodeURIComponent(currentProject)}`);
       if (mres.ok) pcCrew = (await mres.json()).crew || [];
     } catch {}
@@ -549,6 +561,7 @@ body.embed .msg { max-width: 92%; }
         : [el('span', { class: 'hint' }, currentProject ? 'Inga anställda i kontoret ännu.' : 'Välj ett projekt.')]));
     }
     $('pcBusy').textContent = pcBusy ? 'AI:erna svarar…' : '';
+    renderAutopilot();
     $('pcDiscBox').style.display = pcDisc ? '' : 'none';
     $('pcAskAll').disabled = !!pcDisc;
     if (pcDisc) {
@@ -596,6 +609,61 @@ body.embed .msg { max-width: 92%; }
       renderProjectChat();
     } catch (err) { toast(err.message, true); $('pcText').value = text; }
   });
+  const AUTO_STATUS = { planning: 'planerar…', approve: 'väntar på ditt godkännande', building: 'bygger', done: 'klar', stopped: 'stoppad' };
+  const PART_STATUS = { todo: '⏳ väntar', building: '🔨 byggs', review: '🔍 granskas', done: '✅ klar', failed: '⚠️ inte godkänd' };
+  let autoKey = '';
+  function renderAutopilot() {
+    const a = pcAuto;
+    const show = !!a && (a.status !== 'stopped' || Date.now() - a.startedAt < 3600_000);
+    $('pcAutoBox').style.display = show ? '' : 'none';
+    $('pcAuto').disabled = !!a && ['planning', 'approve', 'building'].includes(a.status);
+    if (!show) return;
+    const key = JSON.stringify(a);
+    if (key === autoKey) return;
+    autoKey = key;
+    $('pcAutoTitle').textContent = `Autopilot – ${AUTO_STATUS[a.status] || a.status}: ${a.goal}`;
+    $('pcAutoParts').replaceChildren(...(a.parts.length
+      ? a.parts.map((p) => el('div', { class: 'person' },
+          el('span', { class: 'name' }, `${p.id}. ${p.title}`),
+          el('span', { class: 'hint' }, `${p.coder} · ${PART_STATUS[p.status] || p.status}${p.fixes ? ` · ${p.fixes} rättning${p.fixes > 1 ? 'ar' : ''}` : ''}`)))
+      : [el('div', { class: 'hint' }, a.status === 'planning' ? `${a.planner || 'En chatt-AI'} gör en plan…` : 'Ingen plan.')]));
+    $('pcAutoApprove').style.display = a.status === 'approve' ? '' : 'none';
+    $('pcAutoRedo').style.display = a.status === 'approve' || a.status === 'done' || a.status === 'stopped' ? '' : 'none';
+    $('pcAutoStop').style.display = ['planning', 'approve', 'building'].includes(a.status) ? '' : 'none';
+    $('pcAutoPreview').style.display = a.status === 'building' || a.status === 'done' ? '' : 'none';
+  }
+  async function startAutopilot(goal) {
+    try {
+      await call('/api/aioffice/autopilot/start', 'POST', { project: currentProject, goal });
+      toast('Autopiloten planerar – planen kommer i chatten');
+    } catch (err) { toast(err.message, true); }
+    await loadProjectChat();
+    renderProjectChat();
+  }
+  $('pcAuto').addEventListener('click', async () => {
+    const goal = $('pcText').value.trim();
+    if (!currentProject) { toast('Välj ett projekt först', true); return; }
+    if (!goal) { toast('Skriv målet i rutan först, t.ex. "Skapa ett Snake-spel"', true); return; }
+    if (!pcCrew.some((c) => c.kind === 'coder' && c.chosen)) { toast('Kryssa i minst en kodare i chatten först', true); return; }
+    $('pcText').value = '';
+    await startAutopilot(goal);
+  });
+  $('pcAutoApprove').addEventListener('click', async () => {
+    try { await call('/api/aioffice/autopilot/approve', 'POST', { project: currentProject }); toast('Kodarna börjar bygga'); }
+    catch (err) { toast(err.message, true); }
+    await loadProjectChat(); renderProjectChat();
+  });
+  $('pcAutoRedo').addEventListener('click', async () => {
+    if (!pcAuto) return;
+    try { await call('/api/aioffice/autopilot/stop', 'POST', { project: currentProject }); } catch {}
+    const goal = prompt('Målet för autopiloten:', pcAuto.goal);
+    if (goal && goal.trim()) await startAutopilot(goal.trim());
+  });
+  $('pcAutoStop').addEventListener('click', async () => {
+    try { await call('/api/aioffice/autopilot/stop', 'POST', { project: currentProject }); } catch {}
+    await loadProjectChat(); renderProjectChat();
+  });
+  $('pcAutoPreview').addEventListener('click', () => $('previewBtn').click());
   $('pcAskAll').addEventListener('click', async () => {
     const text = $('pcText').value.trim();
     if (!currentProject) { toast('Välj ett projekt först', true); return; }
