@@ -427,6 +427,19 @@ export class AiOfficeChat {
     this.add(from, text.slice(0, 6000), 'project', staffId, project);
   }
 
+  /** Chat AIs writing an answer in a project's chat right now (for the "who is thinking" line). */
+  private thinking = new Map<string, Set<string>>();
+  private markThinking(project: string, name: string, on: boolean): void {
+    const set = this.thinking.get(project) ?? new Set<string>();
+    if (on) set.add(name);
+    else set.delete(name);
+    if (set.size) this.thinking.set(project, set);
+    else this.thinking.delete(project);
+  }
+  projectThinking(project: string): string[] {
+    return [...(this.thinking.get(project) ?? [])];
+  }
+
   projectBusy(project: string): boolean {
     return this.dms.has(`proj:${project}`);
   }
@@ -469,6 +482,7 @@ export class AiOfficeChat {
             .slice(-CONTEXT_LINES)
             .map((e) => `${e.from}: ${e.text}`)
             .join('\n');
+          this.markThinking(project, member.name, true);
           const reply = await this.speak(
             member,
             [
@@ -499,6 +513,7 @@ export class AiOfficeChat {
             900,
             { kind: 'project', project },
           );
+          this.markThinking(project, member.name, false);
           // "PASS": nothing new to add — no echo of what a colleague just said.
           if (reply && !/^\W*pass\W*$/i.test(reply.replace(/\*\*[^*]+\*\*:?/g, '').trim())) {
             const mine = said.get(member.id) ?? [];
@@ -512,6 +527,7 @@ export class AiOfficeChat {
         if (!spoke) break; // everyone passed: the conversation is over
         }
       } finally {
+        this.thinking.delete(project);
         if (this.dms.get(key) === abort) this.dms.delete(key);
       }
     })();

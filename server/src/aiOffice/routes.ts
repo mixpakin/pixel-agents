@@ -21,6 +21,7 @@ import { Chef, CHEF_INTERVALS } from './chef.js';
 import { ensureRoom, type RoomChange } from './projectRooms.js';
 import { CoderDiscussions } from './discussion.js';
 import { projectMembers, saveProjectMembers } from './projectMembers.js';
+import { projectSettings, saveProjectSettings } from './projectSettings.js';
 import type { Job } from './jobs.js';
 import { BRIEF_FILE, JobTracker, knownProject, OFFICE_DIR, readBrief, writeBrief } from './jobs.js';
 import { chatCompletion, cleanApiKey, LLM_SERVICES, serviceById } from './llm.js';
@@ -91,6 +92,9 @@ export function registerAiOfficeRoutes(
    * the folder its terminal runs in — Freebuff wrote Snake into Farm.
    */
   const placing = new Map<string, Promise<{ agentId: number; name: string }>>();
+  /** Skip Permissions for a project's coders: the project's own choice, else the office-wide setting. */
+  const bypassFor = (project: string): boolean => projectSettings(project).skipPermissions ?? deps.bypassPermissions?.() ?? false;
+
   const placeCoder = (project: string, coder: { agentId: number; name: string }) => {
     // Two parts at once must not start two copies of the same AI in one folder.
     const key = `${coderOf(coder.agentId)?.ai ?? coder.agentId}|${path.resolve(project).toLowerCase()}`;
@@ -113,7 +117,7 @@ export function registerAiOfficeRoutes(
     const projectName = listDirectories([]).find((d) => d.path === project)?.name ?? path.basename(project);
     const name = `${coder.name.split(/-| · /)[0].trim()}-${projectName}`.slice(0, 40);
     const id = hireCoder(
-      { store, runtime, ptyManager, claudeProvider: deps.claudeProvider, bypassPermissions: deps.bypassPermissions?.() ?? false },
+      { store, runtime, ptyManager, claudeProvider: deps.claudeProvider, bypassPermissions: bypassFor(project) },
       saved.ai,
       project,
       name,
@@ -455,6 +459,7 @@ export function registerAiOfficeRoutes(
     reply.send({
       log: chat.projectLog(dir),
       busy: chat.projectBusy(dir),
+      ...meetingView(dir),
       discussion: discussions.view(dir),
       autopilot: (() => {
         const a = autopilot.view(dir);
@@ -548,6 +553,23 @@ export function registerAiOfficeRoutes(
     }
     saveProjectMembers(dir, b.names.filter((n): n is string => typeof n === 'string'));
     reply.send({ ok: true });
+  });
+
+  // ── Per-project settings (Skip Permissions) ──
+  app.get<{ Querystring: { project?: string } }>('/api/aioffice/project/settings', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const dir = knownProject(request.query.project);
+    if (!dir) return reply.code(400).send({ error: 'okänt projekt' });
+    reply.send({ ...projectSettings(dir), office: deps.bypassPermissions?.() ?? false, effective: bypassFor(dir) });
+  });
+  app.post('/api/aioffice/project/settings', async (request, reply) => {
+    if (!privileged(request, reply)) return;
+    const b = body(request);
+    const dir = knownProject(b.project);
+    if (!dir) return reply.code(400).send({ error: 'okänt projekt' });
+    const skip = b.skipPermissions === true ? true : b.skipPermissions === false ? false : undefined;
+    saveProjectSettings(dir, { skipPermissions: skip });
+    reply.send({ ok: true, effective: bypassFor(dir) });
   });
 
   // ── "Skapa kod-prompt": the chat's decision as one prompt a coder can run ──
@@ -664,7 +686,7 @@ export function registerAiOfficeRoutes(
     let name = base;
     for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${base}${n}`;
     const id = hireCoder(
-      { store, runtime, ptyManager, claudeProvider: deps.claudeProvider, bypassPermissions: deps.bypassPermissions?.() ?? false },
+      { store, runtime, ptyManager, claudeProvider: deps.claudeProvider, bypassPermissions: bypassFor(dir) },
       ai,
       dir,
       name,
@@ -716,8 +738,33 @@ export function registerAiOfficeRoutes(
   type Talker = { name: string; agentId: number; aliases: string[] };
   const talks = new Map<
     string,
-    { project: string; projectName: string; text: string; step: 1 | 2; left: number; answerers: ApiStaffMember[]; talkers: Talker[] }
+    {
+      project: string;
+      projectName: string;
+      text: string;
+      step: 1 | 2;
+      left: number;
+      answerers: ApiStaffMember[];
+      talkers: Talker[];
+      /** Each coder's state in the current step, for the "who is thinking" line. */
+      state: Map<string, { state: 'tänker' | 'väntar' | 'svarat' | 'svarade inte'; since: number }>;
+    }
   >();
+  /** Projects whose meeting summary is being written. */
+  const summing = new Map<string, string>();
+  /** The meeting and thinking status shown above the project chat. */
+  const meetingView = (dir: string) => {
+    const t = [...talks.values()].find((x) => x.project === dir);
+    const writer = summing.get(dir);
+    return {
+      thinking: chat.projectThinking(dir),
+      meeting: t
+        ? { step: t.step, coders: [...t.state].map(([name, s]) => ({ name, ...s })) }
+        : writer
+          ? { step: 3, writer, coders: [] }
+          : null,
+    };
+  };
   /** The team's latest plan per project: 🚀 Bygg with an empty box builds it. */
   const teamPlans = new Map<string, { plan: string; at: number }>();
   const TEAM_PLAN_MAX_AGE_MS = 24 * 60 * 60_000;
@@ -740,6 +787,7 @@ export function registerAiOfficeRoutes(
     if (!t) return;
     const dir = t.project;
     t.left = t.talkers.length;
+    t.state.clear();
     // The conversation so far goes in a file: a long pasted prompt stalls some CLIs.
     const context = path.join(dir, OFFICE_DIR, 'team', `${batch}-steg${step}-samtalet.md`);
     try {
@@ -776,9 +824,13 @@ export function registerAiOfficeRoutes(
       });
       if (!sent.sent) {
         chat.projectNote(dir, 'System', `${coder.name} kunde inte vara med (ingen terminal).`);
+        t.state.set(coder.name, { state: 'svarade inte', since: Date.now() });
         t.left--;
       } else if (sent.queued) {
         chat.projectNote(dir, 'System', `${coder.name} jobbar med något annat – svarar när den är klar.`);
+        t.state.set(coder.name, { state: 'väntar', since: Date.now() });
+      } else {
+        t.state.set(coder.name, { state: 'tänker', since: Date.now() });
       }
     }
     if (t.left <= 0) void nextStep(batch);
@@ -786,7 +838,7 @@ export function registerAiOfficeRoutes(
 
   async function startTalk(dir: string, projectName: string, text: string, talkers: Talker[], answerers: ApiStaffMember[]): Promise<void> {
     const batch = `team-${Date.now().toString(36)}`;
-    talks.set(batch, { project: dir, projectName, text, step: 1, left: talkers.length, answerers, talkers });
+    talks.set(batch, { project: dir, projectName, text, step: 1, left: talkers.length, answerers, talkers, state: new Map() });
     chat.projectNote(
       dir,
       'System',
@@ -828,6 +880,7 @@ export function registerAiOfficeRoutes(
     const t = talks.get(batch);
     // (a late answer from the idea step must not count for the review step)
     if (!t || !job.taskId.includes(`-s${t.step}-`)) return;
+    t.state.set(coderName(job.agentId), { state: said ? 'svarat' : 'svarade inte', since: Date.now() });
     t.left--;
     if (t.left <= 0) await nextStep(batch);
   }
@@ -858,7 +911,12 @@ export function registerAiOfficeRoutes(
       }
     }
     talks.delete(batch);
-    await proposePlan(dir, t.text);
+    summing.set(dir, promptWriter()?.name ?? 'chefen');
+    try {
+      await proposePlan(dir, t.text);
+    } finally {
+      summing.delete(dir);
+    }
   }
 
   async function proposePlan(dir: string, wish: string): Promise<void> {

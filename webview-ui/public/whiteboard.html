@@ -192,6 +192,7 @@ details.more[open] > summary { margin-bottom: 8px; }
 .item { position: relative; }
 .item .del { position: absolute; top: 2px; right: 2px; padding: 0 5px; font-size: 12px; box-shadow: none; }
 .area-on { color: var(--amber); font-weight: 600; }
+.chip { display:inline-block; padding:1px 6px; margin:1px 2px; border:1px solid var(--line, #444); border-radius:0; white-space:nowrap }
 </style>
 </head>
 <body>
@@ -474,6 +475,15 @@ details.more[open] > summary { margin-bottom: 8px; }
       <div class="hint" id="pcTeam">Kryssa i vilka som är med i projektet. Chatt-AI:er svarar när du skriver; kodare bygger via 🚀 Bygg eller när du skriver <b>@Namn</b>:</div>
       <div class="checks" id="pcMembers"></div>
       <label title="Hela teamet (chatt-AI:er + de ikryssade kodarna): 1) idéer, 2) alla granskar varandras förslag, 3) en plan du godkänner med 🚀 Bygg. Ingen kodar under mötet."><input type="checkbox" id="pcTeam2"> 🤝 Teammöte (alla bollar idéer och granskar innan det blir en plan)</label>
+      <div class="row">
+        <span class="hint">Kodarna frågar om lov:</span>
+        <select id="pcSkip" aria-label="Om kodarna i projektet frågar innan de kör kommandon">
+          <option value="">som inställningen för hela kontoret</option>
+          <option value="on">nej – kör fritt (bra för spel och test)</option>
+          <option value="off">ja – fråga mig först (bra för skarpa system)</option>
+        </select>
+        <span class="hint" id="pcSkipHint"></span>
+      </div>
       <div class="row" id="chefRow">
       <span class="hint">Chef:</span>
       <select id="chefWho" aria-label="Vem som är chef"></select>
@@ -793,6 +803,8 @@ details.more[open] > summary { margin-bottom: 8px; }
   // ── Project chat ─────────────────────────────────────────
   let pcLog = [];
   let pcBusy = false;
+  let pcThinking = [];
+  let pcMeeting = null;
   let pcDisc = null;
   let pcCrew = [];
   let pcAuto = null;
@@ -802,7 +814,7 @@ details.more[open] > summary { margin-bottom: 8px; }
     try {
       const res = await fetch(`${api('/api/aioffice/project/chat')}&project=${encodeURIComponent(currentProject)}`);
       const data = await res.json();
-      if (res.ok) { pcLog = data.log || []; pcBusy = !!data.busy; pcDisc = data.discussion || null; pcAuto = data.autopilot || null; }
+      if (res.ok) { pcLog = data.log || []; pcBusy = !!data.busy; pcDisc = data.discussion || null; pcAuto = data.autopilot || null; pcThinking = data.thinking || []; pcMeeting = data.meeting || null; }
       const mres = await fetch(`${api('/api/aioffice/project/members')}&project=${encodeURIComponent(currentProject)}`);
       if (mres.ok) pcCrew = (await mres.json()).crew || [];
       const ares = await fetch(`${api('/api/aioffice/project/agents')}&project=${encodeURIComponent(currentProject)}`);
@@ -841,6 +853,46 @@ details.more[open] > summary { margin-bottom: 8px; }
     });
     return sel;
   }
+  // Who is still thinking and who has answered (chat AIs and, in a meeting, each coder).
+  const STEP_LABEL = { 1: 'steg 1 av 3: idéer', 2: 'steg 2 av 3: granskning', 3: 'steg 3 av 3: planen skrivs' };
+  const STATE_ICON = { 'tänker': '💭', 'väntar': '⏳', 'svarat': '✅', 'svarade inte': '❌' };
+  function sinceText(ms) { const s = Math.max(0, Math.round((Date.now() - ms) / 1000)); return s < 60 ? `${s} s` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
+  function renderTeamStatus() {
+    const box = $('pcBusy');
+    const parts = [];
+    if (pcMeeting) parts.push(el('b', null, `🤝 Teammöte – ${STEP_LABEL[pcMeeting.step] || ''}`));
+    for (const name of pcThinking) parts.push(el('span', { class: 'chip' }, `💭 ${name} skriver…`));
+    if (pcMeeting && pcMeeting.writer) parts.push(el('span', { class: 'chip' }, `📝 ${pcMeeting.writer} sammanfattar planen…`));
+    for (const c of (pcMeeting && pcMeeting.coders) || []) {
+      const live = c.state === 'tänker' || c.state === 'väntar';
+      parts.push(el('span', { class: 'chip', title: live ? 'Läser koden och skriver sitt svar' : '' },
+        `${STATE_ICON[c.state] || ''} ${c.name} ${live ? `${c.state} (${sinceText(c.since)})` : c.state}`));
+    }
+    if (pcMeeting && pcMeeting.coders && pcMeeting.coders.length && pcMeeting.coders.every((c) => !(c.state === 'tänker' || c.state === 'väntar')) && !pcThinking.length)
+      parts.push(el('span', { class: 'hint' }, 'alla kodare har svarat – nästa steg börjar strax'));
+    if (!parts.length && pcBusy) parts.push(el('span', null, 'AI:erna svarar…'));
+    box.replaceChildren(...parts.flatMap((p, i) => (i ? [' ', p] : [p])));
+  }
+  // Skip Permissions per project: a game runs freely, a live system keeps asking.
+  let pcSkipFor = '';
+  async function loadProjectSkip() {
+    if (!currentProject || pcSkipFor === currentProject) return;
+    pcSkipFor = currentProject;
+    try {
+      const r = await call(`/api/aioffice/project/settings?project=${encodeURIComponent(currentProject)}`);
+      $('pcSkip').value = r.skipPermissions === true ? 'on' : r.skipPermissions === false ? 'off' : '';
+      $('pcSkipHint').textContent = r.skipPermissions === undefined ? `(kontoret: ${r.office ? 'kör fritt' : 'frågar'})` : '';
+    } catch {}
+  }
+  $('pcSkip').addEventListener('change', async () => {
+    const v = $('pcSkip').value;
+    try {
+      await call('/api/aioffice/project/settings', 'POST', { project: currentProject, skipPermissions: v === 'on' ? true : v === 'off' ? false : null });
+      toast('Sparat. Gäller kodare som startar i projektet från nu – stäng de som redan kör (✖ under 👥 Agenter) så startar de om med det nya valet.');
+      pcSkipFor = '';
+      loadProjectSkip();
+    } catch (err) { toast(err.message, true); }
+  });
   let pcMission = '';
   $('pcCodePrompt').addEventListener('click', async () => {
     if (!currentProject) return;
@@ -967,7 +1019,8 @@ details.more[open] > summary { margin-bottom: 8px; }
             `${c.name}${c.kind === 'coder' ? ' (kodare)' : ''}`))
         : [el('span', { class: 'hint' }, currentProject ? 'Inga anställda i kontoret ännu.' : 'Välj ett projekt.')]));
     }
-    $('pcBusy').textContent = pcBusy ? 'AI:erna svarar…' : '';
+    renderTeamStatus();
+    void loadProjectSkip();
     renderProjectAgents();
     renderAutopilot();
     renderChef();
