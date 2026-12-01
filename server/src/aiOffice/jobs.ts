@@ -65,7 +65,7 @@ export interface Job {
 }
 
 const FILE = 'ai-office-jobs.json';
-const MAX_JOBS = 300;
+const MAX_JOBS = 150;
 const TICK_MS = 2000;
 /** A running job whose coder never started is given up after this. */
 const NEVER_STARTED_MS = 120_000;
@@ -259,6 +259,9 @@ export class JobTracker {
 
   private save(): void {
     const all = Object.values(this.jobs).sort((a, b) => b.sentAt - a.sentAt).slice(0, MAX_JOBS);
+    // A finished job's full prompt is needed only right after it ends (meeting answers check it).
+    const old = Date.now() - 60 * 60_000;
+    for (const j of all) if (j.prompt && j.status !== 'running' && j.status !== 'queued' && (j.finishedAt ?? j.sentAt) < old) delete j.prompt;
     this.jobs = Object.fromEntries(all.map((j) => [j.taskId, j]));
     try {
       writeJsonAtomic(this.file(), this.jobs);

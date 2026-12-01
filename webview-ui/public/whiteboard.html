@@ -809,15 +809,28 @@ details.more[open] > summary { margin-bottom: 8px; }
   let pcCrew = [];
   let pcAuto = null;
   let pcKey = '';
+  // The project chat is fetched every poll: the server answers "unchanged" (log: null)
+  // when this page already has its newest line, so the 100 kB log isn't resent.
+  let pcLogFor = '';
   async function loadProjectChat() {
-    if (!currentProject) { pcLog = []; return; }
+    if (!currentProject) { pcLog = []; pcLogFor = ''; return; }
+    const project = currentProject;
+    const q = `&project=${encodeURIComponent(project)}`;
+    const last = pcLogFor === project && pcLog.length ? pcLog[pcLog.length - 1] : null;
+    const known = last ? `&known=${last.id}:${pcLog.length}` : '';
     try {
-      const res = await fetch(`${api('/api/aioffice/project/chat')}&project=${encodeURIComponent(currentProject)}`);
+      const [res, mres, ares] = await Promise.all([
+        fetch(`${api('/api/aioffice/project/chat')}${q}${known}`),
+        fetch(`${api('/api/aioffice/project/members')}${q}`),
+        fetch(`${api('/api/aioffice/project/agents')}${q}`),
+      ]);
+      if (project !== currentProject) return; // switched project meanwhile
       const data = await res.json();
-      if (res.ok) { pcLog = data.log || []; pcBusy = !!data.busy; pcDisc = data.discussion || null; pcAuto = data.autopilot || null; pcThinking = data.thinking || []; pcMeeting = data.meeting || null; }
-      const mres = await fetch(`${api('/api/aioffice/project/members')}&project=${encodeURIComponent(currentProject)}`);
+      if (res.ok) {
+        if (data.log) { pcLog = data.log; pcLogFor = project; }
+        pcBusy = !!data.busy; pcDisc = data.discussion || null; pcAuto = data.autopilot || null; pcThinking = data.thinking || []; pcMeeting = data.meeting || null;
+      }
       if (mres.ok) pcCrew = (await mres.json()).crew || [];
-      const ares = await fetch(`${api('/api/aioffice/project/agents')}&project=${encodeURIComponent(currentProject)}`);
       if (ares.ok) { const a = await ares.json(); pcAgents = a.agents || []; pcAis = a.ais || []; }
     } catch {}
   }
@@ -1114,7 +1127,7 @@ details.more[open] > summary { margin-bottom: 8px; }
   });
   $('pcLiveReload').addEventListener('click', () => { const f = $('pcLiveFrame'); if (f.getAttribute('src')) f.src = f.getAttribute('src').split('?')[0] + '?t=' + Date.now(); });
   $('pcLiveOpen').addEventListener('click', () => $('previewBtn').click());
-  setInterval(loadLive, 2000);
+  setInterval(() => { if (!document.hidden) loadLive(); }, 2000);
 
   const AUTO_STATUS = { planning: 'chefen gör en plan…', approve: '👉 planen är klar – tryck Godkänn', building: 'bygger', paused: 'pausad', done: 'klar ✅', stopped: 'stoppad' };
   const ago = (t) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'nyss' : `${m} min`; };
@@ -2420,8 +2433,16 @@ details.more[open] > summary { margin-bottom: 8px; }
       $('summary').classList.add('error');
     }
   }
-  poll();
-  setInterval(poll, 2000);
+  // One poll at a time, every 2 s – every 10 s while the page is hidden (another
+  // tab or window in front), and at once when it comes back.
+  let pollTimer = 0;
+  async function pollLoop() {
+    clearTimeout(pollTimer);
+    await poll();
+    pollTimer = setTimeout(pollLoop, document.hidden ? 10000 : 2000);
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) pollLoop(); });
+  pollLoop();
 })();
 </script>
 </body>

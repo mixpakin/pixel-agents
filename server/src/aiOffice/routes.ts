@@ -40,6 +40,8 @@ type Guard = (request: FastifyRequest, reply: FastifyReply) => boolean;
 
 /** Entries of the chat log sent to the page. */
 const LOG_SENT = 150;
+/** Jobs sent to HQ each poll (its task cards show the newest). */
+const HQ_JOBS_SENT = 40;
 
 function body(request: FastifyRequest): Record<string, unknown> {
   const b = request.body;
@@ -162,6 +164,21 @@ export function registerAiOfficeRoutes(
   /** A coder's report that says its quota or credits ran out. */
   const QUOTA_TEXT = /usage limit|rate limit|quota|out of credits|insufficient credits|limit reached|reached your .*limit|5-hour limit|weekly limit|kvot/i;
 
+  /** The newest jobs for HQ's task cards, without the full prompts (they were 300 kB every 2 s). */
+  const slimJobs = (): Record<string, Partial<Job>> =>
+    Object.fromEntries(
+      Object.values(jobs.all())
+        .sort((a, b) => b.sentAt - a.sentAt)
+        .slice(0, HQ_JOBS_SENT)
+        .map((j) => {
+          const rest: Partial<Job> = { ...j };
+          delete rest.prompt;
+          return [
+            j.taskId,
+            { ...rest, summary: j.summary?.slice(0, 2500), files: j.files?.slice(0, 2500) },
+          ];
+        }),
+    );
   const coderName = (agentId: number) => store.get(agentId)?.agentName || `Kodare #${agentId}`;
   // A coder's finished job is reported in its project's chat.
   const jobs = new JobTracker(store, ptyManager, (job) => {
@@ -334,13 +351,14 @@ export function registerAiOfficeRoutes(
       agents,
       services: LLM_SERVICES,
       settings: chat.settings,
-      log: chat.log.slice(-LOG_SENT),
+      // Project chats have their own endpoint: only the office chat, meetings and DMs here.
+      log: chat.log.filter((e) => e.kind !== 'project').slice(-LOG_SENT),
       busy: chat.busy,
       meetingBusy: chat.meetingBusy,
       meeting: chat.meeting,
       projects: listDirectories([]).map((d) => ({ name: d.name, path: d.path })),
       org: loadOrg(),
-      jobs: jobs.all(),
+      jobs: slimJobs(),
       chef: { ...chef.settings, chefName: chef.chef()?.name ?? null, intervals: CHEF_INTERVALS },
       briefs: Object.fromEntries(
         listDirectories([]).map((d) => [d.path, fs.existsSync(path.join(d.path, BRIEF_FILE))]),
@@ -449,7 +467,7 @@ export function registerAiOfficeRoutes(
   });
 
   // ── Project chat: the VD, the project's chat AIs and the coders' reports ──
-  app.get<{ Querystring: { project?: string } }>('/api/aioffice/project/chat', async (request, reply) => {
+  app.get<{ Querystring: { project?: string; known?: string } }>('/api/aioffice/project/chat', async (request, reply) => {
     if (!privileged(request, reply)) return;
     const dir = knownProject(request.query.project);
     if (!dir) {
@@ -457,7 +475,12 @@ export function registerAiOfficeRoutes(
       return;
     }
     reply.send({
-      log: chat.projectLog(dir),
+      // "known" = the newest line the page already has: unchanged → no log resent.
+      log: (() => {
+        const log = chat.projectLog(dir);
+        const last = log[log.length - 1];
+        return last && request.query.known === `${last.id}:${log.length}` ? null : log;
+      })(),
       busy: chat.projectBusy(dir),
       ...meetingView(dir),
       discussion: discussions.view(dir),
