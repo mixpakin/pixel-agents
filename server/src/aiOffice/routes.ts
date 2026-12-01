@@ -808,14 +808,23 @@ export function registerAiOfficeRoutes(
       /* fall back */
     }
     const said = (job.summary ?? '').trim();
-    // A screen excerpt that still shows our own prompt is no answer.
-    return said && !/TEAMMÖTE|TEAMSAMTAL|chars\b/.test(said) ? said : '';
+    // A screen excerpt that still shows our own prompt (the task sitting unsent
+    // in its input box) is no answer.
+    const flat = (x: string) => x.replace(/\s+/g, '');
+    const prompt = flat(job.prompt ?? '');
+    const echoes = (() => {
+      const f = flat(said);
+      for (let i = 0; i + 30 <= f.length; i += 15) if (prompt.includes(f.slice(i, i + 30))) return true;
+      return false;
+    })();
+    return said && !echoes && !/TEAMMÖTE|TEAMSAMTAL|\d\s?chars\b/.test(said) ? said : '';
   }
 
   async function onTalkAnswered(job: Job): Promise<void> {
     const batch = job.talk ?? '';
     const said = await talkAnswer(job);
-    chat.projectNote(job.project!, coderName(job.agentId), said || '(svarade inte i tid – hoppar över den här gången)');
+    if (said) chat.projectNote(job.project!, coderName(job.agentId), said);
+    else chat.projectNote(job.project!, 'System', `${coderName(job.agentId)} svarade inte – uppgiften ligger kanske kvar oskickad i dess terminal (klicka på kortet och titta). Mötet fortsätter utan den.`);
     const t = talks.get(batch);
     // (a late answer from the idea step must not count for the review step)
     if (!t || !job.taskId.includes(`-s${t.step}-`)) return;
