@@ -131,12 +131,28 @@ export function snapshot(dir: string, message: string): Promise<string> {
   return withRepo(dir, () => snapshotNow(dir, message));
 }
 
+/** The office's own scratch folder in a project (team answers): never part of the project's history. */
+export const OFFICE_DIR = '.aioffice';
+function keepOfficeFilesOut(dir: string): void {
+  try {
+    const exclude = path.join(dir, '.git', 'info', 'exclude');
+    const now = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf-8') : '';
+    if (!now.split(/\r?\n/).includes(`${OFFICE_DIR}/`)) {
+      fs.mkdirSync(path.dirname(exclude), { recursive: true });
+      fs.appendFileSync(exclude, `${now && !now.endsWith('\n') ? '\n' : ''}${OFFICE_DIR}/\n`);
+    }
+  } catch {
+    /* best effort */
+  }
+}
+
 async function snapshotNow(dir: string, message: string): Promise<string> {
   if (!fs.existsSync(path.join(dir, '.git'))) {
     await git(dir, ['init', '-q']);
     const ignore = path.join(dir, '.gitignore');
     if (!fs.existsSync(ignore)) fs.writeFileSync(ignore, GITIGNORE);
   }
+  keepOfficeFilesOut(dir);
   await git(dir, ['add', '-A']);
   await git(dir, ['commit', '-q', '--allow-empty', '--no-verify', '-m', message.slice(0, 200)]);
   return (await git(dir, ['rev-parse', 'HEAD'])).trim();

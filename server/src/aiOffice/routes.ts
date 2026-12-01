@@ -22,7 +22,7 @@ import { ensureRoom, type RoomChange } from './projectRooms.js';
 import { CoderDiscussions } from './discussion.js';
 import { projectMembers, saveProjectMembers } from './projectMembers.js';
 import type { Job } from './jobs.js';
-import { BRIEF_FILE, JobTracker, knownProject, readBrief, writeBrief } from './jobs.js';
+import { BRIEF_FILE, JobTracker, knownProject, OFFICE_DIR, readBrief, writeBrief } from './jobs.js';
 import { chatCompletion, cleanApiKey, LLM_SERVICES, serviceById } from './llm.js';
 import { loadOrg, parseLevels, saveOrgLevels, subordinatesOf } from './org.js';
 import { codersIn, codersInFolder, coderOf, forgetCoder, hireCoder, parkCoder, type CoderAi } from './coders.js';
@@ -170,7 +170,7 @@ export function registerAiOfficeRoutes(
       return;
     }
     if (job.talk && job.project) {
-      onTalkAnswered(job);
+      void onTalkAnswered(job);
       return;
     }
     if (!job.project) return;
@@ -706,75 +706,178 @@ export function registerAiOfficeRoutes(
     reply.send({ ok: true });
   });
 
-  // ── Team talk: the chosen coders join the chat's conversation (text, no code) ──
-  const talks = new Map<string, { project: string; projectName: string; left: number; answerers: ApiStaffMember[]; coders: string[] }>();
-  async function startTalk(
-    dir: string,
-    projectName: string,
-    text: string,
-    talkers: Array<{ name: string; agentId: number; aliases: string[] }>,
-    answerers: ApiStaffMember[],
-  ): Promise<void> {
-    const batch = `talk-${Date.now().toString(36)}`;
-    const recent = chat
-      .projectLog(dir, 14)
+  // ── Teammöte: the chosen coders and chat AIs as one team, in three steps ──
+  // 1. Idéer: everyone proposes (coders read the code first).
+  // 2. Granskning: everyone comments on the others' proposals – nothing decided yet.
+  // 3. Förslag till plan: the prompt architect (or chef) merges it into one plan
+  //    the VD approves with 🚀 Bygg (or answers with changes).
+  // Coders write their answer to a file in the project's .aioffice folder: read
+  // off the terminal screen it came back as old output or a "📄 3 735 chars" paste.
+  type Talker = { name: string; agentId: number; aliases: string[] };
+  const talks = new Map<
+    string,
+    { project: string; projectName: string; text: string; step: 1 | 2; left: number; answerers: ApiStaffMember[]; talkers: Talker[] }
+  >();
+  /** The team's latest plan per project: 🚀 Bygg with an empty box builds it. */
+  const teamPlans = new Map<string, { plan: string; at: number }>();
+  const TEAM_PLAN_MAX_AGE_MS = 24 * 60 * 60_000;
+  const STEP_NAMES = { 1: 'idéer', 2: 'granskning' } as const;
+  const answerFile = (dir: string, taskId: string) => path.join(dir, OFFICE_DIR, 'team', `${taskId}.md`);
+  const quiet = async (dir: string, maxMs: number) => {
+    for (const end = Date.now() + maxMs; chat.projectBusy(dir) && Date.now() < end; ) {
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  };
+  const teamLog = (dir: string, lines = 30) =>
+    chat
+      .projectLog(dir, lines)
       .filter((e) => e.from !== 'System')
-      .map((e) => `${e.from}: ${e.text.replace(/\s+/g, ' ').slice(0, 400)}`)
-      .join('\n');
-    talks.set(batch, { project: dir, projectName, left: talkers.length, answerers, coders: talkers.map((c) => c.name) });
-    chat.projectNote(dir, 'System', `🤝 ${talkers.map((c) => c.name).join(', ')} läser koden och svarar i samtalet – det tar en stund.`);
+      .map((e) => `${e.from}: ${e.text.replace(/\s+/g, ' ').slice(0, 1500)}`)
+      .join('\n\n');
+
+  async function askCoders(batch: string, step: 1 | 2): Promise<void> {
+    const t = talks.get(batch);
+    if (!t) return;
+    const dir = t.project;
+    t.left = t.talkers.length;
+    // The conversation so far goes in a file: a long pasted prompt stalls some CLIs.
+    const context = path.join(dir, OFFICE_DIR, 'team', `${batch}-steg${step}-samtalet.md`);
+    try {
+      fs.mkdirSync(path.dirname(context), { recursive: true });
+      fs.writeFileSync(context, `# Teammöte – ${t.projectName}\n\nVD:s önskan: ${t.text}\n\n## Samtalet hittills\n\n${teamLog(dir)}\n`);
+    } catch (err) {
+      console.error('[Pixel Agents] AI Office team context:', err);
+    }
+    const team = [...t.answerers.map((m) => m.name), ...t.talkers.map((c) => c.name)];
     const reached = new Set<number>();
-    for (const asked of talkers) {
+    for (const asked of t.talkers) {
       const coder = { ...asked, ...(await placeCoder(dir, asked)) };
       if (reached.has(coder.agentId)) {
-        const t = talks.get(batch);
-        if (t) t.left--;
+        t.left--;
         continue;
       }
       reached.add(coder.agentId);
+      const taskId = `${batch}-s${step}-${coder.agentId}`;
+      const file = answerFile(dir, taskId);
+      const ask =
+        step === 1
+          ? 'Kom med dina idéer: vad som måste finnas, i vilken ordning det ska byggas (det minsta först) och vad i den nuvarande koden som hjälper eller stjälper. Konkret: filer, funktioner, vad som är svårt.'
+          : 'Granska teamets förslag i filen: vad är bäst, vad skulle du ändra eller ta bort, saknas något, och vad är svårt i koden? Håll med eller säg emot – det är inte bestämt än.';
       const sent = await jobs.send({
-        taskId: `${batch}-${coder.agentId}`,
+        taskId,
         agentId: coder.agentId,
-        title: `Teamsamtal: ${text.slice(0, 120)}`,
+        title: `Teammöte (${STEP_NAMES[step]}): ${t.text.slice(0, 100)}`,
         text:
-          `TEAMSAMTAL i projektet "${projectName}" – KODA INTE och ändra inga filer nu, svara bara med text (kort, 3–8 meningar). ` +
-          `Du är ${coder.name} i ett team med ${[...answerers.map((m) => m.name), ...talkers.map((c) => c.name).filter((n) => n !== coder.name)].join(', ')}. ` +
-          `Läs gärna koden i projektmappen så dina förslag blir konkreta (vilka filer, vad som saknas, vad som är svårt). ` +
-          `VD skrev: "${text.slice(0, 1500)}". Senaste i chatten:\n${recent.slice(-3000)}\nSvara med dina idéer och vad du själv skulle bygga.`,
+          `TEAMMÖTE – KODA INTE och ändra inga projektfiler. Du är ${coder.name} i ett team med ${team.filter((n) => n !== coder.name).join(', ')}. ` +
+          `Läs ${context} (VD:s önskan och samtalet) och gärna koden. ${ask} ` +
+          `Skriv ditt svar (5–12 meningar, svenska) i filen ${file} – bara den filen.`,
         project: dir,
         talk: batch,
       });
       if (!sent.sent) {
         chat.projectNote(dir, 'System', `${coder.name} kunde inte vara med (ingen terminal).`);
-        const t = talks.get(batch);
-        if (t) t.left--;
+        t.left--;
       } else if (sent.queued) {
-        chat.projectNote(dir, 'System', `${coder.name} bygger just nu – svarar när den är klar.`);
+        chat.projectNote(dir, 'System', `${coder.name} jobbar med något annat – svarar när den är klar.`);
       }
     }
-    const t = talks.get(batch);
-    if (t && t.left <= 0) talks.delete(batch);
+    if (t.left <= 0) void nextStep(batch);
   }
-  function onTalkAnswered(job: Job): void {
-    const batch = job.talk ?? '';
+
+  async function startTalk(dir: string, projectName: string, text: string, talkers: Talker[], answerers: ApiStaffMember[]): Promise<void> {
+    const batch = `team-${Date.now().toString(36)}`;
+    talks.set(batch, { project: dir, projectName, text, step: 1, left: talkers.length, answerers, talkers });
+    chat.projectNote(
+      dir,
+      'System',
+      `🤝 Teammöte: 1) idéer → 2) alla granskar varandras förslag → 3) förslag till plan som du godkänner. ` +
+        `${talkers.map((c) => c.name).join(', ')} läser koden och svarar – det tar några minuter.`,
+    );
+    await askCoders(batch, 1);
+  }
+
+  /** A coder's meeting answer: its file, else what its transcript or screen says. */
+  async function talkAnswer(job: Job): Promise<string> {
+    const file = job.project ? answerFile(job.project, job.taskId) : '';
+    // A CLI can look idle before it has written: give the file a moment.
+    for (let i = 0; i < 20 && file && !fs.existsSync(file); i++) await new Promise((r) => setTimeout(r, 3000));
+    try {
+      const text = fs.readFileSync(file, 'utf-8').trim();
+      if (text) return text.slice(0, 4000);
+    } catch {
+      /* fall back */
+    }
     const said = (job.summary ?? '').trim();
-    chat.projectNote(job.project!, coderName(job.agentId), said || '(svarade inget)');
+    // A screen excerpt that still shows our own prompt is no answer.
+    return said && !/TEAMMÖTE|TEAMSAMTAL|chars\b/.test(said) ? said : '';
+  }
+
+  async function onTalkAnswered(job: Job): Promise<void> {
+    const batch = job.talk ?? '';
+    const said = await talkAnswer(job);
+    chat.projectNote(job.project!, coderName(job.agentId), said || '(svarade inte i tid – hoppar över den här gången)');
+    const t = talks.get(batch);
+    // (a late answer from the idea step must not count for the review step)
+    if (!t || !job.taskId.includes(`-s${t.step}-`)) return;
+    t.left--;
+    if (t.left <= 0) await nextStep(batch);
+  }
+
+  async function nextStep(batch: string): Promise<void> {
     const t = talks.get(batch);
     if (!t) return;
-    t.left--;
-    if (t.left > 0) return;
-    talks.delete(batch);
-    // Everyone has spoken: the chat AIs react, and the talk goes on.
-    if (t.answerers.length) {
-      chat.projectSay(
-        t.project,
-        t.projectName,
-        `Kodarna (${t.coders.join(', ')}) har svarat. Reagera på vad de sa, bygg vidare och enas om vad som ska byggas.`,
-        t.answerers,
-        readBrief(t.project),
-        { from: 'System', coders: t.coders },
-      );
+    const dir = t.project;
+    await quiet(dir, 4 * 60_000);
+    if (t.step === 1) {
+      t.step = 2;
+      // The chat AIs review everything said, then the coders review it too.
+      if (t.answerers.length) {
+        chat.projectSay(dir, t.projectName, 'Steg 2 – granskning: kommentera varandras förslag (även kodarnas).', t.answerers, readBrief(dir), {
+          from: 'System',
+          coders: t.talkers.map((c) => c.name),
+          stage:
+            'TEAMMÖTE, steg 2 (granskning): läs ALLA förslag ovan, även kodarnas. Säg vad du tycker är bäst, vad du skulle ändra eller ta bort och vad som saknas – nämn vem du svarar. ' +
+            'Bestäm INGET än och skriv ingen uppgift till kodarna: en sammanfattning till VD kommer efter granskningen.',
+        });
+        await new Promise((r) => setTimeout(r, 3000));
+        await quiet(dir, 4 * 60_000);
+      }
+      if (t.talkers.length) {
+        chat.projectNote(dir, 'System', '🔎 Kodarna granskar nu teamets förslag.');
+        await askCoders(batch, 2);
+        return;
+      }
     }
+    talks.delete(batch);
+    await proposePlan(dir, t.text);
+  }
+
+  async function proposePlan(dir: string, wish: string): Promise<void> {
+    const writer = promptWriter();
+    if (!writer) {
+      chat.projectNote(dir, 'System', 'Teammötet är klart. Ingen chatt-AI kunde sammanfatta – tryck 🚀 Bygg så planerar chefen.');
+      return;
+    }
+    const answer = await chat.ask(
+      writer.id,
+      'Teammötet är klart. Gör en sammanfattning till VD av vad teamet kom fram till: ta med det bästa från allas förslag och granskningen, ' +
+        'och lämna bort det teamet avrådde från. Svara EXAKT så här, inget annat:\n' +
+        '### FÖRSLAG TILL PLAN\n1. <första delen – det minsta som går att spela/prova> – <en rad om vad som ska finnas>\n2. …\n(3–7 delar, i byggordning)\n' +
+        '### TEAMET ÄR OENIGT OM\n<en rad per fråga där VD behöver bestämma, eller "Inget">',
+      `VD:s önskan: ${wish}\n\nPROJEKT.md:\n${readBrief(dir).slice(0, 4000) || '(finns inte)'}\n\nTeammötet:\n${teamLog(dir, 60)}`,
+      { timeoutMs: 180_000 },
+    );
+    if (!answer.text) {
+      chat.projectNote(dir, 'System', `Teammötet är klart, men ${writer.name} kunde inte sammanfatta (${answer.error ?? 'inget svar'}). Tryck 🚀 Bygg så planerar chefen.`);
+      return;
+    }
+    teamPlans.set(dir, { plan: answer.text.trim(), at: Date.now() });
+    chat.projectNote(
+      dir,
+      writer.name,
+      `${answer.text.trim()}\n\n👉 VD: ser det bra ut? Tryck **🚀 Bygg** med tom ruta så bygger autopiloten den här planen del för del (och de andra granskar varje del). Vill du ändra något: skriv det i chatten först.`,
+      writer.id,
+    );
   }
 
   app.post('/api/aioffice/project/chat', async (request, reply) => {
@@ -810,12 +913,16 @@ export function registerAiOfficeRoutes(
     const toCoders = targets.filter((c) => c.kind === 'coder');
     if (b.team !== true && !mentions.length && !direct && chosenCoders.length) {
       // (said once per message so the VD knows why the coders stay quiet)
-      chat.projectNote(dir, 'System', 'Kodarna får bara det som skickas till dem med @Namn (eller via Autopilot / Fråga alla kodare). Kryssa i "🤝 Kodarna pratar med" så är de med i samtalet.');
+      chat.projectNote(dir, 'System', 'Kodarna får bara det som skickas till dem med @Namn (eller via Autopilot / Fråga alla kodare). Kryssa i "🤝 Teammöte" så är de med: alla bollar idéer, granskar varandra och du får en plan att godkänna.');
     }
     const team = b.team === true && !mentions.length;
     const talkers = team ? crew.filter((c) => c.kind === 'coder' && isChosen(c, chosen)) : [];
     const result = chat.projectSay(dir, projectName, text, answerers, readBrief(dir), {
       coders: talkers.map((c) => c.name),
+      stage: talkers.length
+        ? 'TEAMMÖTE, steg 1 (idéer): kom med dina egna idéer – vad som måste finnas och i vilken ordning (det minsta först) – och bygg vidare på kollegornas. ' +
+          `Kodarna ${talkers.map((c) => c.name).join(', ')} läser koden och svarar efter en stund. Bestäm INGET än och skriv ingen uppgift till kodarna: alla granskar varandras förslag i steg 2, sedan får VD en plan.`
+        : undefined,
     });
     if (talkers.length) void startTalk(dir, projectName, text, talkers, answerers);
     const clean = text.replace(/@([\p{L}\p{N}_-]+)\s*:?/gu, '').trim() || text;
@@ -882,11 +989,20 @@ export function registerAiOfficeRoutes(
     const b = body(request);
     const dir = knownProject(b.project);
     // No goal written: build what the project chat came to.
-    const goal = (typeof b.goal === 'string' ? b.goal.trim() : '') || 'Bygg det vi har kommit fram till i projektchatten.';
     if (!dir) {
       reply.code(400).send({ error: 'okänt projekt' });
       return;
     }
+    const written = typeof b.goal === 'string' ? b.goal.trim() : '';
+    const plan = teamPlans.get(dir);
+    const fresh = plan && Date.now() - plan.at < TEAM_PLAN_MAX_AGE_MS ? plan.plan : '';
+    // No goal written: build the team's plan from the meeting, else what the chat came to.
+    const goal =
+      written ||
+      (fresh
+        ? `Bygg teamets plan från teammötet, del för del i den ordningen (VD har godkänt den):\n${fresh}`
+        : 'Bygg det vi har kommit fram till i projektchatten.');
+    if (!written && fresh) teamPlans.delete(dir);
     chat.projectNote(dir, 'VD', `Chefen, planera och bygg: ${goal}`);
     // Planning takes a while: answer now, the plan arrives in the chat.
     void autopilot.start(dir, goal).then((r) => {

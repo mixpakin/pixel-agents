@@ -473,7 +473,7 @@ details.more[open] > summary { margin-bottom: 8px; }
       <summary>⚙️ Vem är med, chef och fler val</summary>
       <div class="hint" id="pcTeam">Kryssa i vilka som är med i projektet. Chatt-AI:er svarar när du skriver; kodare bygger via 🚀 Bygg eller när du skriver <b>@Namn</b>:</div>
       <div class="checks" id="pcMembers"></div>
-      <label title="De ikryssade kodarna läser koden och svarar i samtalet – utan att koda"><input type="checkbox" id="pcTeam2"> 🤝 Kodarna pratar med i samtalet</label>
+      <label title="Hela teamet (chatt-AI:er + de ikryssade kodarna): 1) idéer, 2) alla granskar varandras förslag, 3) en plan du godkänner med 🚀 Bygg. Ingen kodar under mötet."><input type="checkbox" id="pcTeam2"> 🤝 Teammöte (alla bollar idéer och granskar innan det blir en plan)</label>
       <div class="row" id="chefRow">
       <span class="hint">Chef:</span>
       <select id="chefWho" aria-label="Vem som är chef"></select>
@@ -1020,7 +1020,7 @@ details.more[open] > summary { margin-bottom: 8px; }
   });
   // ── Team talk switch (per project, this browser) ──
   const teamKey = () => `aioffice-team:${currentProject}`;
-  function syncTeamBox() { try { $('pcTeam2').checked = localStorage.getItem(teamKey()) === '1'; } catch {} }
+  function syncTeamBox() { try { $('pcTeam2').checked = localStorage.getItem(teamKey()) !== '0'; } catch {} }
   $('pcTeam2').addEventListener('change', () => { try { localStorage.setItem(teamKey(), $('pcTeam2').checked ? '1' : '0'); } catch {} });
   $('pcProject').addEventListener('change', () => setTimeout(syncTeamBox, 0));
   setTimeout(syncTeamBox, 500);
